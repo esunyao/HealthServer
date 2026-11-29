@@ -121,7 +121,7 @@ class RuntimeManager:
                     raise
                 log_event(
                     "service.database.ready",
-                    level="INFO",
+                    level="SUCCESS",
                     duration_ms=int((time.perf_counter() - started) * 1000),
                 )
             if self.worker is not None:
@@ -131,7 +131,7 @@ class RuntimeManager:
                 stack.push_async_callback(self._stop_worker, self.worker, task)
             log_event(
                 "service.started",
-                level="INFO",
+                level="SUCCESS",
                 host=self.settings.host,
                 port=self.settings.port,
                 worker=self.worker is not None,

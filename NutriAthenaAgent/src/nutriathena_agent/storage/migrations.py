@@ -170,7 +170,7 @@ def apply_migrations(pool: Any, migrations_dir: Path = MIGRATIONS_DIR) -> list[s
     for script_name, version, elapsed_ms in applied_details:
         log_event(
             "migration.applied",
-            level="INFO",
+            level="SUCCESS",
             file=script_name,
             version=version,
             duration_ms=elapsed_ms,

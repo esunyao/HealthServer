@@ -79,7 +79,7 @@ HealthMind 侧对接契约见 [`HealthMind/doc/agent-runtime.md`](../../HealthMi
 
 ## 日志、脱敏与调试
 
-所有日志经 `observability.LoggingManager` 预渲染后再交由 Loguru 输出，禁用 Loguru 自身异常变量展开（`diagnose=False, backtrace=False`）。渲染器自动解析 `__cause__`/`__context__`/`ExceptionGroup`，并递归脱敏 data URL、HTTP URL、Bearer/JWT、URI 凭据、查询参数与敏感 JSON 键；非 `full` 模式下 `ValidationError` 仅保留 `loc/type` 摘要，避免 `input_value` 泄露备注或模型输出。
+所有日志经 `observability.LoggingManager` 预渲染后再交由 Loguru 输出，禁用 Loguru 自身异常变量展开（`diagnose=False, backtrace=False`）。文本模式采用类 NoneBot2 风格的 `MM-DD HH:mm:ss [LEVEL] subsystem | event - message k=v  [trace=...]`（服务/Worker 启动、迁移应用、任务/冒烟成功等里程碑使用 `[SUCCESS]`，异常保留原生 Traceback 行以兼容终端源码跳转），`json` 模式保持扁平单行 JSON（含完整 ISO-8601 `timestamp`、`logger`、`function`、`line`）。渲染器自动解析 `__cause__`/`__context__`/`ExceptionGroup`，并递归脱敏 data URL、HTTP URL、Bearer/JWT、URI 凭据、查询参数与敏感 JSON 键；非 `full` 模式下 `ValidationError` 仅保留 `loc/type` 摘要，避免 `input_value` 泄露备注或模型输出。
 
 代表性结构化事件：`http.request.finished`、`thread.ready`、`run.submitted`、`worker.run.{claimed,started,succeeded,failed,cancelled,timed_out,lease_lost}`、`meal.{started,images.loaded,images.unavailable,context,agent.started,agent.finished,contract.invalid,finished,failed}`、`mcp.{oauth.finished,connected,capture.prefetched,tool.finished}`。
 

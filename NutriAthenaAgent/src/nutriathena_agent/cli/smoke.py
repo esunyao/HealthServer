@@ -74,7 +74,7 @@ class SmokeRunner:
             summary = await self._build_summary(client, headers, run_id, run)
             log_event(
                 "smoke.finished",
-                level="INFO",
+                level="SUCCESS" if summary.get("status") == "success" else "WARNING",
                 run_id=run_id,
                 status=summary.get("status"),
                 output_status=summary.get("output_status"),

@@ -268,16 +268,44 @@ def test_worker_run_failure_logs_cause_chain_and_context():
     asyncio.run(worker._execute({**row, "lease_owner": worker.owner}))
 
     output = stream.getvalue()
-    assert "event=worker.run.failed" in output
+    assert "[ERROR] worker | worker.run.failed" in output
     assert "McpSetupError" in output
     assert "ConnectionError" in output
     assert "direct cause" in output
-    assert f'run="{row["run_id"]}"' in output
-    assert f'task="{row["task_id"]}"' in output
-    assert f'attempt="{row["attempt_id"]}"' in output
+    assert f"run={row['run_id']}" in output
+    assert f"task={row['task_id']}" in output
+    assert f"attempt={row['attempt_id']}" in output
     assert "issuer.test" not in output
     assert "never-log" not in output
     assert repository.finished_terminal[0][-1]["error_code"] == "AGENT_RUN_FAILED"
+
+
+def test_worker_run_success_logs_success_level():
+    stream = io.StringIO()
+    configure_logging(
+        DebugLevel.OFF,
+        sink=stream,
+        log_format=LogFormat.TEXT,
+        level="INFO",
+        file_path=None,
+        color="never",
+        force=True,
+    )
+    row = _pending_row()
+    repository = FakeRepository(row)
+    worker = DurableWorker(
+        repository,
+        _settings(),
+        artifact_sha256=_ARTIFACT_SHA256,
+        runner=SuccessfulRunner(),
+    )
+
+    asyncio.run(worker._execute({**row, "lease_owner": worker.owner}))
+
+    output = stream.getvalue()
+    assert "[SUCCESS] worker | worker.run.succeeded" in output
+    assert "result_status=analysis" in output
+    assert f"run={row['run_id']}" in output
 
 
 def test_worker_loop_recovers_from_maintenance_failures_and_stops_after_one_run():

@@ -47,12 +47,12 @@ def test_text_event_contains_context_and_fields():
     with log_context(trace_id="trace-1", run_id="run-1"):
         log_event("meal.started", model="test-model", attempt_id="attempt-1")
 
-    output = stream.getvalue()
-    assert "event=meal.started" in output
-    assert 'trace="trace-1"' in output
-    assert 'run="run-1"' in output
-    assert 'attempt="attempt-1"' in output
-    assert 'model="test-model"' in output
+    output = stream.getvalue().strip()
+    assert re.match(r"^\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[INFO\] [^ |]+ \| meal\.started ", output)
+    assert "event=" not in output
+    assert "model=test-model" in output
+    assert "[trace=trace-1 run=run-1 attempt=attempt-1]" in output
+    assert output.endswith("[trace=trace-1 run=run-1 attempt=attempt-1]")
 
 
 
@@ -144,8 +144,8 @@ def test_intercept_handler_routes_uvicorn_and_suppresses_third_party_debug():
     logging.getLogger("httpx").debug("secret third-party debug")
 
     output = stream.getvalue()
-    assert "hello from uvicorn" in output
-    assert "uvicorn.error" in output
+    assert "[INFO] uvicorn | hello from uvicorn" in output
+    assert "uvicorn.error" not in output
     assert "secret third-party debug" not in output
 
 
@@ -166,20 +166,22 @@ def test_file_sink_writes_rendered_events(tmp_path):
     log_event("file.test", value=1)
     logger.complete()
 
-    assert "event=file.test" in log_path.read_text(encoding="utf-8")
+    file_text = log_path.read_text(encoding="utf-8")
+    assert "| file.test value=1" in file_text
 
 
 
 def test_color_always_renders_level_and_prefix_ansi():
     stream = _capture(color="always")
-    log_event("meal.started", model="test-model")
+    log_event("meal.started", level="SUCCESS", model="test-model", status_code=200)
 
     output = stream.getvalue()
     assert "\x1b[32m" in output
+    assert "\x1b[36m\x1b[4m" in output
     assert "\x1b[0m" in output
     plain = _ANSI_RE.sub("", output)
-    assert "event=meal.started" in plain
-    assert 'model="test-model"' in plain
+    assert "[SUCCESS]" in plain
+    assert "| meal.started model=test-model status_code=200" in plain
 
 
 
@@ -281,7 +283,7 @@ def test_file_sink_stays_plain_when_console_is_colored(tmp_path):
     assert "\x1b[" in stream.getvalue()
     file_text = log_path.read_text(encoding="utf-8")
     assert "\x1b[" not in file_text
-    assert "event=file.test" in file_text
+    assert "| file.test value=1" in file_text
 
 
 
@@ -331,7 +333,83 @@ def test_user_braces_and_loguru_tags_are_never_templates():
     log_event("literal.{event}<red>", value="{extra[token]} <red>literal</red>", message="{message} <green>hello</green>")
 
     plain = _ANSI_RE.sub("", stream.getvalue())
-    assert "event=literal.{event}<red>" in plain
-    assert "{extra[token]} <red>literal</red>" in plain
-    assert "{message} <green>hello</green>" in plain
+    assert "| literal.{event}<red> - {message} <green>hello</green>" in plain
+    assert 'value="{extra[token]} <red>literal</red>"' in plain
+
+
+def test_nonebot_subsystem_name_mapping():
+    from nutriathena_agent.observability.formatting import _format_logger_name
+
+    assert _format_logger_name("nutriathena_agent.runtime.manager") == "runtime"
+    assert _format_logger_name("nutriathena_agent.api.routes.health") == "api"
+    assert _format_logger_name("nutriathena_agent.execution.worker") == "worker"
+    assert _format_logger_name("nutriathena_agent.execution.service") == "execution"
+    assert _format_logger_name("nutriathena_agent.meal.runner") == "meal"
+    assert _format_logger_name("nutriathena_agent.integrations.mcp.client") == "mcp"
+    assert _format_logger_name("nutriathena_agent.integrations.media") == "media"
+    assert _format_logger_name("nutriathena_agent.integrations.auth") == "auth"
+    assert _format_logger_name("nutriathena_agent.integrations.model") == "model"
+    assert _format_logger_name("nutriathena_agent.storage.repository") == "storage"
+    assert _format_logger_name("nutriathena_agent.cli.commands") == "cli"
+    assert _format_logger_name("nutriathena_agent.observability.logging") == "observability"
+    assert _format_logger_name("nutriathena_agent.main") == "nutriathena"
+    assert _format_logger_name("nutriathena_agent") == "nutriathena"
+    assert _format_logger_name("uvicorn.error") == "uvicorn"
+    assert _format_logger_name("httpx._client") == "httpx"
+    assert _format_logger_name("") == "root"
+
+
+def test_smart_logfmt_quoting_and_message_placement():
+    stream = _capture()
+    log_event(
+        "meal.failed",
+        level="ERROR",
+        message="OAuth token endpoint unavailable",
+        stage="oauth",
+        reason="ttl < 60s",
+        empty="",
+        items=["a", "b"],
+        worker=True,
+    )
+
+    line = stream.getvalue().strip()
+    assert (
+        "| meal.failed - OAuth token endpoint unavailable  "
+        'stage=oauth reason="ttl < 60s" empty="" items=["a","b"] worker=true'
+        in line
+    )
+
+
+def test_content_block_uses_compact_indented_rail():
+    stream = _capture(DebugLevel.FULL)
+    with log_context(trace_id="trace-rail"):
+        log_event("content", level="DEBUG", label="meal.result", text="line one\n\nline three")
+
+    lines = stream.getvalue().splitlines()[-4:]
+    assert "[DEBUG]" in lines[0]
+    assert "| content label=meal.result chars=20  [trace=trace-rail]" in lines[0]
+    assert lines[1] == "  │ line one"
+    assert lines[2] == "  │"
+    assert lines[3] == "  │ line three"
+
+
+def test_json_preserves_full_logger_function_line_and_timestamp():
+    stream = _capture(log_format=LogFormat.JSON)
+    configure_logging(
+        DebugLevel.TRACE,
+        sink=stream,
+        log_format=LogFormat.JSON,
+        level="DEBUG",
+        file_path=None,
+        color="never",
+        intercept_stdlib=True,
+        force=True,
+    )
+    logging.getLogger("uvicorn.error").info("startup ok")
+
+    payload = json.loads([line for line in stream.getvalue().splitlines() if line.strip()][0])
+    assert payload["logger"] == "uvicorn.error"
+    assert "function" in payload
+    assert isinstance(payload["line"], int)
+    assert "T" in payload["timestamp"]
 

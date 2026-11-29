@@ -339,6 +339,6 @@ def test_oauth_failure_log_preserves_cause_and_redacts_url(monkeypatch, settings
     assert "McpSetupError" in output
     assert "ConnectError" in output
     assert "direct cause" in output
-    assert 'stage="oauth"' in output
+    assert "stage=oauth" in output
     assert "https://issuer.example.test" not in output
     assert "never-log" not in output

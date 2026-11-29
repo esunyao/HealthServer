@@ -133,7 +133,7 @@ class DurableWorker:
     async def run_forever(self) -> None:
         log_event(
             "worker.started",
-            level="INFO",
+            level="SUCCESS",
             owner=self.owner,
             release_id=str(self.settings.release_id),
             deployment_key=self.settings.deployment_key,
@@ -498,7 +498,7 @@ class DurableWorker:
         items = normalized.get("items")
         log_event(
             "worker.run.succeeded",
-            level="INFO",
+            level="SUCCESS",
             duration_ms=self._elapsed_ms(started),
             result_status=normalized.get("status", "analysis"),
             item_count=len(items) if isinstance(items, list) else 0,

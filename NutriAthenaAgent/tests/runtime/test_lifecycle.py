@@ -125,4 +125,4 @@ def test_runtime_manager_deduplicates_health_warnings_and_resets_on_recovery():
     assert not asyncio.run(runtime.check_health())
     assert asyncio.run(runtime.check_health())
     assert not asyncio.run(runtime.check_health())
-    assert stream.getvalue().count("event=healthz.database_unavailable") == 2
+    assert stream.getvalue().count("[WARNING] runtime | healthz.database_unavailable") == 2

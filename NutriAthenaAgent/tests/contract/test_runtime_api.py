@@ -167,11 +167,12 @@ def test_http_request_logs_include_trace_and_status_without_secrets():
     assert response.status_code == 200
     assert response.headers["X-Request-Id"] == "trace-test"
     output = stream.getvalue()
-    assert "event=http.request.finished" in output
-    assert 'method="GET"' in output
-    assert 'path="/healthz"' in output
+    assert "[SUCCESS] runtime | service.started" in output
+    assert "[DEBUG] api | http.request.finished" in output
+    assert "method=GET" in output
+    assert "path=/healthz" in output
     assert "status_code=200" in output
-    assert 'trace="trace-test"' in output
+    assert "[trace=trace-test]" in output
     assert "never-log" not in output
     assert "signed-test-token" not in output
 

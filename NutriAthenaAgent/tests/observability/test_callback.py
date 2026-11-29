@@ -51,9 +51,9 @@ def test_callback_trace_level_records_structure_without_content():
     asyncio.run(callback.on_llm_end(response, run_id=run_id))
 
     output = stream.getvalue()
-    assert "event=llm.started" in output
+    assert "| llm.started" in output
     assert "image_parts=1" in output
-    assert "event=llm.finished" in output
+    assert "| llm.finished" in output
     assert "prompt_tokens=10" in output
     assert "completion_tokens=5" in output
     assert "total_tokens=15" in output
@@ -123,8 +123,8 @@ def test_callback_chain_events_only_for_langgraph_nodes():
     asyncio.run(callback.on_chain_end({}, run_id=node_run))
 
     output = stream.getvalue()
-    assert output.count("event=node.started") == 1
-    assert output.count("event=node.finished") == 1
+    assert output.count("| node.started") == 1
+    assert output.count("| node.finished") == 1
 
 
 
@@ -138,9 +138,9 @@ def test_callback_tool_events_record_duration_and_redact_output():
     asyncio.run(callback.on_tool_end("https://media.example.test/x?token=secret", run_id=run_id))
 
     output = stream.getvalue()
-    assert "event=tool.started" in output
-    assert 'tool="capture_context"' in output
-    assert "event=tool.finished" in output
+    assert "| tool.started" in output
+    assert "tool=capture_context" in output
+    assert "| tool.finished" in output
     assert "duration_ms=" in output
     assert "[URL removed]" in output
     assert "token=secret" not in output
@@ -157,8 +157,8 @@ def test_callback_tool_error_only_records_type_at_trace_level():
     asyncio.run(callback.on_tool_error(RuntimeError("secret https://x.test"), run_id=run_id))
 
     output = stream.getvalue()
-    assert "event=tool.error" in output
-    assert 'error_type="RuntimeError"' in output
+    assert "| tool.error" in output
+    assert "error_type=RuntimeError" in output
     assert "secret" not in output
     assert "x.test" not in output
 
