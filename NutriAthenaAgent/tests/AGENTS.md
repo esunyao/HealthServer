@@ -1,18 +1,28 @@
-# 测试导航
+# NutriAthenaAgent — 测试导航
 
-上级：[模块导航](../AGENTS.md) · [源码职责](../src/nutriathena_agent/AGENTS.md)。[conftest.py](conftest.py) 隔离 loguru 和 stdlib 全局状态。
+> 上级入口：[模块 AGENTS.md](../AGENTS.md)。[`conftest.py`](./conftest.py) 自动启用 `NUTRIATHENA_SKIP_LOCAL_CONFIG=1` 并隔离 Loguru 与 stdlib 日志状态。
 
-| 目录 | 关注点 |
+## 测试目录地图
+
+| 目录 | 覆盖范围 |
 |---|---|
-| [contract](contract/AGENTS.md) | 共享 HTTP 夹具、提示词/结果 Schema 基线 |
-| [runtime](runtime/AGENTS.md) | 资源生命周期和制品摘要 |
-| [config](config/AGENTS.md) | 配置优先级、校验边界与凭据脱敏 |
-| [cli](cli/AGENTS.md) | 命令默认值、smoke 对账 |
-| [execution](execution/AGENTS.md) | worker 租约、终态和取消 |
-| [storage](storage/AGENTS.md) | 迁移校验、仓储协议与隔离 PostgreSQL |
-| [integrations](integrations/AGENTS.md) | JWT、图像、MCP 与模型装配 |
-| [meal](meal/AGENTS.md) | 真实假模型循环、图像/备注/工具/输出 |
-| [observability](observability/AGENTS.md) | 日志格式、颜色、脱敏、异常、回调和并发上下文 |
-| [examples](examples/AGENTS.md) | 离线图及最小 agent |
+| [`contract/`](./contract/) | 共享 Agent Protocol 夹具对齐、HTTP 终态与健康探活、提示词与结果 Schema 基线锁定 |
+| [`runtime/`](./runtime/) | `RuntimeManager` 资源所有权/启动回滚/探活去重与 `compute_artifact_sha256` |
+| [`config/`](./config/) | 多源配置优先级、无 `os.environ` 污染、严格整数与边界校验、报错脱敏 |
+| [`cli/`](./cli/) | CLI 命令分发、进程退出码、`SmokeRunner` 对账与输出脱敏 |
+| [`execution/`](./execution/) | `DurableWorker` 领取、身份复核、心跳丢租约、取消、超时与 Fencing |
+| [`storage/`](./storage/) | 迁移校验和与锁标识、`PostgresRunRepository` 协议签名、隔离 PostgreSQL 17 集成测试 |
+| [`integrations/`](./integrations/) | `TokenVerifier`、共享 OAuth 换票、白名单图片下载、`HealthMindMcpSession` 与工具守卫、模型装配 |
+| [`meal/`](./meal/) | 假模型真实 LangChain 双工具循环、缺图/非法 JSON 降级、提示词注入隔离与结果契约 |
+| [`observability/`](./observability/) | `LoggingManager`、格式/颜色/轮转、脱敏、异常链与 `ValidationError` 摘要、异步/线程上下文隔离、LangChain 回调 |
+| [`examples/`](./examples/) | 离线 LangGraph 示例与最小工具 Agent 示例 |
 
-离线执行：`NUTRIATHENA_SKIP_LOCAL_CONFIG=1 uv run pytest -q -m "not integration"`。数据库验证：`uv run pytest -q -m integration`，仅使用临时 PostgreSQL 容器。夹具直接读取仓库 integration-contracts，目录变更时以模块根定位，不能复制为另一份契约。
+## 执行方式
+
+```bash
+NUTRIATHENA_SKIP_LOCAL_CONFIG=1 uv run pytest -q -m "not integration"
+uv run pytest -q -m integration
+```
+
+- 离线测试通过 `conftest.py` 阻断真实网络调用，仅使用合成夹具；HTTP 契约测试直接读取仓库 [`integration-contracts/src/main/resources/agent-protocol/v1/`](../../integration-contracts/src/main/resources/agent-protocol/v1/)，禁止复制第二份夹具。
+- PostgreSQL 集成测试仅启停隔离的临时 `postgres:17-alpine` 容器，绝不连接本地或生产数据库。

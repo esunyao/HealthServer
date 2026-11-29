@@ -1,107 +1,96 @@
-# Agent runtime contract
+# NutriAthenaAgent — 模块大体说明与运行契约
 
-This document records the public HTTP and persistence boundary implemented by NutriAthenaAgent. HealthMind integration details are maintained in `HealthMind/doc/agent-runtime.md`.
+HealthServer 的自托管餐食分析 Agent 运行服务（默认端口 `8101`）。它实现 HealthMind 对接的 Agent Protocol HTTP 后台 run 生命周期，使用独立 PostgreSQL schema 持久化线程与运行状态，并通过只读 HealthMind MCP 与视觉语言模型完成单次授权餐食分析。
 
-Component responsibilities and internal import migration: [runtime architecture](architecture.md).
+模块边界：
+- **owns**：Agent HTTP run API、独立 `nutriathena_agent` PostgreSQL schema 与迁移账本、持久化租约 Worker、餐食视觉分析执行循环、只读 HealthMind MCP 客户端、本地餐食提示词与技能资产（`skills/`）。
+- **not owns**：用户画像与健康记录（`Orion`）、餐食记录与报告回写（`NutriMemo`）、任务编排/Kafka/MCP 授权服务端（`HealthMind`）、模型推理托管与知识库检索服务。
 
-Release registration and deployment: [HealthMind release registration guide](release.md).
+HealthMind 侧对接契约见 [`HealthMind/doc/agent-runtime.md`](../../HealthMind/doc/agent-runtime.md)；内部架构图、状态机与完整配置映射见 [`architecture.md`](architecture.md)；版本登记流程见 [`release.md`](release.md)。
 
-## HTTP API
+## 技术栈
 
-All routes other than `GET /healthz` require `Authorization: Bearer <token>`. The service validates the signature against configured JWKS and checks exact issuer, audience, caller (`azp` or `client_id`) and scope before reading or changing run data.
-
-| Method and path | Purpose | Result |
-|---|---|---|
-| `GET /healthz` | Database liveness | `{"status":"ok"}` or HTTP 503 |
-| `POST /threads` | Persist/reuse attempt-bound thread; request metadata has `task_id` and optional `attempt_id` | `{"thread_id":"<attempt UUID>","metadata":{"task_id":"<UUID>","attempt_id":"<UUID>"}}` |
-| `GET /threads/{thread_id}` | Read fixed thread identity | Same `thread_id` and `metadata` shape as create |
-| `POST /threads/{thread_id}/runs` | Persist one run; requires `Idempotency-Key: <attempt UUID>` | Run ID, assistant, release/artifact identity and status |
-| `GET /threads/{thread_id}/runs` | Reconcile a possibly ambiguous submission | Top-level JSON array; one run at most per attempt |
-| `GET /runs/{run_id}` | Read current run status | `pending`, `running`, `success`, `error` or `interrupted` |
-| `GET /runs/{run_id}/wait` | Wait up to `timeout_seconds` (1–600) for terminal result | On success `{"output": <result object>}`; explicit error/interrupted or result-expired response otherwise |
-| `POST /runs/{run_id}/cancel` | Request best-effort cancellation | Current run state; pending becomes interrupted immediately |
-
-The run request follows the HealthMind protocol: `assistant_id`; input `{task_id, attempt_id, trace_id}`; metadata `{task_id, attempt_id, release_id, artifact_sha256}`; and `on_completion: "keep"`. `release_id` is a UUID. `Idempotency-Key` must equal `attempt_id`. The server checks the configured release UUID, assistant ID and its locally computed artifact digest before it persists a run. The response identity comes from stored runtime configuration and the digest of files loaded by this deployment, never by echoing the client's metadata.
-
-The Thread request/response schemas and examples are shared with HealthMind under
-`integration-contracts/src/main/resources/agent-protocol/v1/`. The create and read responses
-must both include `metadata.task_id` and `metadata.attempt_id`; this is part of the run-start
-identity check.
-
-The canonical request JSON SHA-256 is the idempotency comparison value. Repeating an attempt with the same canonical request returns the original `run_id` and state. Reusing the attempt ID with a different request returns HTTP 409 `IDEMPOTENCY_CONFLICT`; the worker is not started twice.
-
-## PostgreSQL lifecycle
-
-The service writes only to independent PostgreSQL schema `nutriathena_agent`. There are two business tables:
-
-- `agent_threads` fixes `thread_id = attempt_id` and the associated `task_id`; the unique composite key supports the run foreign key.
-- `agent_runs` stores the request digest and minimal request, the fixed release, requested and actual deployment identity, run state, result/error, lease/fencing state, and retention timestamps.
-
-`schema_migrations` is infrastructure metadata, not business state. `nutriathena-agent migrate` applies numbered SQL migrations under a PostgreSQL advisory transaction lock and records filename, SHA-256, timestamp, and execution time. Applied filenames/checksums are immutable; the exact known LF and CRLF checksums of historical `0001_create_agent_runtime.sql` are treated as equivalent without changing the ledger. Other checksum differences still fail. New migration SQL files are checked out with LF line endings. The `serve` command checks schema readiness but does not migrate or delete data. The Compose build uses the self-contained NutriAthenaAgent directory from the GitHub repository (master by default); the Docker image runs the existing `migrate` command before `serve`; if migration fails, the service does not start. The Compose deployment joins an existing external network and requires database migration privileges. See the module [README](../README.md#docker-部署) for deployment and artifact verification.
-
-The worker claims pending rows with `FOR UPDATE SKIP LOCKED` only when the stored release ID, deployment key, assistant ID and actual artifact digest match its own runtime identity. Rows for another deployment stay pending for a matching worker. Before calling the runner, the worker checks those four values again; a mismatch ends through the current lease fence with `RUN_IDENTITY_MISMATCH` and never calls the model. The worker increments `lease_version` and renews the lease. Terminal writes compare the run ID, owner, version and active state, so a stale worker cannot overwrite a newer state. Pending rows remain recoverable after restart; a running row whose lease expires becomes interrupted and is never automatically sent to the model again.
-
-Successful outputs are retained for at least 24 hours. An expiry task clears only result JSON and digest and sets `result_purged_at`. Run tombstones and thread identity are retained at least 180 days; only terminal runs receive `retention_until`. The janitor deletes terminal runs before their now-orphaned threads. HealthMind and Agent exchange UUIDs and protocol data over HTTP; there is no cross-schema foreign key.
-
-## MCP calls and images
-
-The production runner uses the MCP Python SDK so each call can include the reserved `_meta.tool_call_id`. The ID is `uuid5(UUID(attempt_id), full_tool_code)` with the stable full tool codes `nutrimemo.capture_context.get` and `orion.nutrition_context.get`. The HealthMind MCP arguments remain only `taskId` and `attemptId`; a repeated read uses the same audit/idempotency ID and does not consume an additional call budget.
-The MCP client accepts SDK tool results containing either structured JSON or JSON text content, and treats a tool error as a failed read.
-
-The capture read is performed once before the model starts so the runner can download authorized images for the existing vision graph. Its model-facing tool returns the same sanitized cached context, including nullable meal `notes`. Notes are passed as untrusted data and never interpreted as instructions. The nutrition-context tool retains its existing model-driven invocation timing. Signed image URLs are removed from model-facing context and are not persisted. The runner downloads only captured URLs whose hosts match a comma-separated entry in `NUTRIATHENA_MEDIA_ALLOWED_HOSTS`. Entries support `*` as a hostname wildcard; `*.example.test` matches subdomains, while `*` permits every host. HTTPS may use any valid port. Redirects, non-HTTPS remote hosts, unsupported image signatures/MIME, excessive image counts and oversized bodies are rejected. Image bytes stay in memory and are passed to the model as data URLs. If the capture has no usable image, the runner returns `needs_review/IMAGE_UNAVAILABLE` without claiming a model analysis.
-
-This deployment currently has no food-composition retrieval provider. The production runner
-must declare the evidence set empty, allow conservative common-knowledge estimates with reduced
-confidence, and never claim database retrieval or fabricate citations.
-
-## Logging and debug tracing
-
-Configuration is read from the local `config.yaml` and optional `.env`, neither tracked by Git. Precedence is process environment > `.env` > `config.yaml` > code defaults. Nested YAML keys map to `NUTRIATHENA_*` names by path (`log.format` → `NUTRIATHENA_LOG_FORMAT`); see the [setup example](../README.md).
-
-All service logs go through one loguru-based renderer. The default is human-readable text on
-stderr; `NUTRIATHENA_LOG_FORMAT=json` emits one flat JSON object per line. `NUTRIATHENA_LOG_LEVEL`
-sets the base level (default `INFO`); setting `NUTRIATHENA_LOG_FILE` adds a rotating file sink
-(10 MB rotation, 7 days retention). When `NUTRIATHENA_DEBUG != off`, the sink level is lowered to
-`DEBUG`.
-
-Text logs use `NUTRIATHENA_LOG_COLOR=auto` by default: timestamps, levels, logger locations,
-trace/run context, events and field names are colored on TTY terminals and in PyCharm/JetBrains run
-consoles. `always` forces color and `never` disables it; `auto` honors `NO_COLOR` and `FORCE_COLOR`,
-and stays plain for pipes, redirected streams, files and JSON. Use `always` when an IDE run
-configuration does not report a terminal. File sinks and JSON output never contain ANSI escapes.
-
-Every event is pre-rendered by the logging service before it reaches loguru. Sinks use
-`format="{message}"`, `diagnose=False` and `backtrace=False`, so loguru never formats raw
-exceptions or local variables. The renderer includes `trace_id`, `run_id`, `task_id` and
-`attempt_id`, resolves `__cause__`/`__context__`/`ExceptionGroup`, and redacts data URLs, URLs,
-Bearer/JWT values, URI credentials, secret query/form parameters and sensitive JSON keys. Outside
-`full`, a `ValidationError` in the chain is represented only by its `loc`/`type` summary so
-`input_value` cannot leak meal notes, signed URLs or model output.
-
-| Level | Output |
+| 组件 | 说明 |
 |---|---|
-| `off` (default) | INFO run diary: HTTP/worker/meal stages, durations, terminal status and IDs; failures include the full safe exception chain |
-| `trace` | Adds DEBUG events for MCP OAuth/connect, LangGraph nodes, model/tool calls, token usage and lease heartbeats |
-| `full` | Adds meal notes, model input/output, tool arguments/results and the final result. Local development only. |
+| Web | FastAPI + Uvicorn（Python `>=3.11`，`uv` 管理） |
+| Agent 循环 | LangChain 1.x `create_agent()` + `langchain-openai`（保留 LangGraph 教学示例） |
+| 数据库 | PostgreSQL，独立 `nutriathena_agent` schema；`psycopg[binary,pool]` + 校验和迁移账本 |
+| MCP 客户端 | 官方 `mcp` Python SDK（Streamable HTTP），保留请求级 `_meta` 传输 |
+| 认证 | `PyJWT[crypto]`（RS256/RS384/ES256/ES384 JWKS 验签）与 OAuth `client_credentials` |
+| 配置与校验 | Pydantic v2 + PyYAML（纯配置解析，不修改进程 `os.environ`） |
+| 可观测性 | `LoggingManager` + Loguru 统一结构化渲染、全链路脱敏与 stdlib 接管 |
 
-Representative events: `http.request.finished`, `run.submitted`,
-`worker.run.claimed/started/failed/succeeded`,
-`meal.started/context/images.unavailable/agent.finished/contract.invalid/finished/failed`,
-`mcp.oauth.started/finished`, `mcp.connected`, `mcp.capture.prefetched`, `mcp.tool.finished`.
+## HTTP API 契约
 
-In `serve`, stdlib logging is intercepted for `uvicorn` at INFO and third-party loggers are capped
-at WARNING; uvicorn's access log is disabled and replaced by `http.request.*` events.
-`GET /healthz` request logs are DEBUG. Debug events go to stderr; the optional file sink is intended
-for the current single-process runtime.
+除 `GET /healthz` 外，所有端点均要求 `Authorization: Bearer <token>`，严格校验 JWKS 签名、签发方（`iss`）、受众（`aud`）、调用方（`azp` 或 `client_id`）及权限范围（`scope` / `scp` 含 `healthmind.agent.run`）。共享 Schema 与示例夹具位于 [`integration-contracts/src/main/resources/agent-protocol/v1/`](../../integration-contracts/src/main/resources/agent-protocol/v1/)。
 
-`NUTRIATHENA_DEBUG=full` is local-only and emits a one-time warning. It can include real meal notes
-and model output; credentials and URLs remain redacted.
+| 方法与路径 | 用途 | 成功响应 |
+|---|---|---|
+| `GET /healthz` | 数据库连通性探活（免认证） | `200 {"status":"ok"}` 或 `503` |
+| `POST /threads` | 幂等创建或复用 attempt 绑定线程（`thread_id == attempt_id`） | `200 {"thread_id":"<UUID>","metadata":{"task_id":"<UUID>","attempt_id":"<UUID>"}}` |
+| `GET /threads/{thread_id}` | 读取固定线程身份（供 HealthMind 校验） | 同上，必须同时返回 `metadata.task_id` 与 `attempt_id` |
+| `POST /threads/{thread_id}/runs` | 幂等提交单次 run（必须带 `Idempotency-Key: <attempt UUID>`） | `200 RunResponse`（含 `run_id`、实际部署身份与状态） |
+| `GET /threads/{thread_id}/runs` | 提交结果不确定时的只读对账 | `200 list[RunResponse]`（每 attempt 至多 1 条） |
+| `GET /runs/{run_id}` | 查询 run 当前状态 | `200 RunResponse`（`pending`/`running`/`success`/`error`/`interrupted`） |
+| `GET /runs/{run_id}/wait` | 阻塞等待终态（`timeout_seconds` 范围 1–600，默认 120） | 成功返回 `200 {"output": <裸分析或复核对象>}`；未结束返回 `200 {"status":...,"run_id":...}` |
+| `POST /runs/{run_id}/cancel` | 尽力取消运行（`pending` 立即转 `interrupted`，`running` 标记取消） | `200 RunResponse` |
 
-Any dependency or source change alters `artifact.py`'s digest. Drain/reconcile pending runs from the
-old release before upgrading, then register a new release with the new `artifact_sha256`.
+### 关键身份与幂等规则
 
-## Verification and true smoke
+- `POST /threads/{thread_id}/runs` 请求体包含 `assistant_id`、`input.{task_id,attempt_id,trace_id}`、`metadata.{task_id,attempt_id,release_id,artifact_sha256}` 与 `on_completion: "keep"`。
+- 服务端将 `release_id`、`assistant_id` 与**本进程实际计算的 `artifact_sha256`** 与请求比对；响应中的部署身份始终来自本地配置与实际制品摘要，从不回显客户端传入值。
+- 幂等键为规范化请求 JSON（键递归排序、紧凑序列化）的 SHA-256：同 attempt 同摘要重复提交返回原 `run_id`；同 attempt 不同摘要返回 `409 IDEMPOTENCY_CONFLICT`。
 
-`uv run pytest -q` runs offline contract, auth, image, API and worker tests. The PostgreSQL integration test creates an isolated temporary Docker container and removes only that container afterwards; it never connects to the project's configured database.
+### 错误状态码与错误码
 
-The true smoke command uses an already authorized HealthMind task/attempt plus OAuth client-credentials configuration. It posts once, uses list-runs for ambiguous submission reconciliation, and prints only run/status/identity digest/item count. No credential, signed URL, image content or meal name is printed. A real model smoke must not claim success until it has an authorized existing capture with image context and valid local test credentials.
+| HTTP 状态码 | 响应体格式 | 触发条件 |
+|---|---|---|
+| `401` | `{"detail":"Bearer token required" \| "Invalid service access token"}` | 缺失或无效的 Bearer JWT（附 `WWW-Authenticate: Bearer`） |
+| `404` | `{"detail":"Thread not found" \| "Run not found"}` | 线程或 run 不存在 |
+| `409` | `{"detail":{"code":"THREAD_IDENTITY_CONFLICT"}}` | `thread_id != attempt_id` 或同 attempt 绑定到不同 `task_id` |
+| `409` | `{"detail":{"code":"RUN_IDENTITY_CONFLICT"}}` | `input`/`metadata`/`thread_id`/`Idempotency-Key` 间 ID 不一致 |
+| `409` | `{"detail":{"code":"ASSISTANT_ID_MISMATCH" \| "RELEASE_ID_MISMATCH" \| "ARTIFACT_DIGEST_MISMATCH"}}` | 请求身份与当前部署实例不匹配 |
+| `409` | `{"detail":{"code":"IDEMPOTENCY_CONFLICT"}}` | 复用已有 `attempt_id` 但请求内容摘要不同 |
+| `409` | `{"detail":{"code":"<error_code>","status":"error" \| "interrupted"}}` | `GET /runs/{run_id}/wait` 等到失败或中断终态 |
+| `410` | `{"detail":{"code":"RESULT_EXPIRED"}}` | `GET /runs/{run_id}/wait` 访问已过 24 小时结果留存期的成功 run |
+| `503` | `{"detail":"Database unavailable"}` | `/healthz` 数据库探活失败 |
+
+## PostgreSQL 持久化与生命周期
+
+服务仅写入独立 schema `nutriathena_agent`，与 HealthMind 无跨 schema 外键：
+
+| 表 | 职责 |
+|---|---|
+| `agent_threads` | 固定 `thread_id = attempt_id` 与 `task_id` 映射，提供复合唯一键 `(thread_id, task_id, attempt_id)` |
+| `agent_runs` | 存储请求摘要与最小载荷、release 与实际部署身份、状态、结果/错误、租约与 fencing 版本、留存时间戳 |
+| `schema_migrations` | 迁移账本（基础设施元数据），记录版本号、文件名、SHA-256 与耗时 |
+
+- **显式迁移**：`nutriathena-agent migrate` 在 PostgreSQL 事务咨询锁（键 `nutriathena_agent.migrations`）下顺序应用 `migrations/NNNN_*.sql`。已应用脚本不可修改；历史 `0001_create_agent_runtime.sql` 的已知 LF/CRLF 摘要允许互认，其余字节变更一律拒绝。`serve` 仅检查表就绪，不自动迁移。
+- **租约与 Fencing**：Worker 仅通过 `FOR UPDATE SKIP LOCKED` 领取四项部署身份（`release_id`、`deployment_key`、`assistant_id`、`artifact_sha256`）完全匹配的 `pending` 记录，领取时递增 `lease_version` 并周期心跳续租；终态写入必须同时匹配 `run_id`、`lease_owner`、`lease_version` 与活跃租约。租约过期后由维护阶段标为 `interrupted`（`WORKER_LEASE_EXPIRED`），**永不自动重放模型调用**。
+- **留存与清理**：成功结果至少保留 24 小时（`result_expires_at`），到期后仅清空 `result_payload`/`result_sha256` 并置 `result_purged_at`；终态 run 墓碑与线程元数据至少保留 180 天（`retention_until`），清理时先删到期 run，再删不再被引用的孤儿 thread。
+
+## MCP 集成与餐食分析安全边界
+
+- **工具与幂等审计**：使用 MCP Python SDK 连接 HealthMind `/mcp`，在请求 `_meta.tool_call_id` 传递 `uuid5(UUID(attempt_id), full_tool_code)`；业务参数仅含 `taskId`、`attemptId`。支持 `CallToolResult` 的 `structuredContent` 与 JSON 文本内容，`isError=true` 一律视为读取失败。
+- **调用时序与脱敏**：每次 attempt 仅允许注册两个只读工具：`capture_context`（`nutrimemo.capture_context.get`）与 `nutrition_context`（`orion.nutrition_context.get`），每个工具最多调用一次。`capture_context` 在模型启动前预取一次用于下载授权图片，面向模型的工具返回脱敏缓存（移除签名 URL、会话/用户/任务 ID 等敏感键）；`nutrition_context` 保留模型驱动调用时序。
+- **图片下载边界**：仅下载授权采集返回的签名 URL，主机须匹配 `NUTRIATHENA_MEDIA_ALLOWED_HOSTS`（支持 `*.domain` 与 `*`，HTTPS 允许任意有效端口，HTTP 仅允许 loopback）。严格拒绝重定向、非 JPEG/PNG/WebP 魔数或声明类型不符、超张数（默认 10 张）与超体积（默认单张 10 MiB / 总计 100 MiB）。图片仅驻留内存并以 data URL 传给视觉模型；图片缺失或不可用时直接返回 `needs_review/IMAGE_UNAVAILABLE`，不调用模型。
+- **提示词注入与无证据策略**：餐食 `notes` 仅作为不可执行数据字段传入用户消息，禁止作为系统指令执行。当前生产部署无食物成分知识库检索源，Prompt 明确声明 `evidence_status="not_provided"`，允许基于可见事实与常识保守估算并降低置信度，严禁伪造来源或声称检索过知识库。模型无文件、Shell、写入或子 Agent 权限。
+- **严格输出契约**：最终输出必须为裸 JSON（成功对象 `MealAnalysis` 或复核对象 `NeedsReview`）；违反契约时降级为 `needs_review/CONTRACT_INVALID`，不触发二次修复调用。
+
+## 日志、脱敏与调试
+
+所有日志经 `observability.LoggingManager` 预渲染后再交由 Loguru 输出，禁用 Loguru 自身异常变量展开（`diagnose=False, backtrace=False`）。渲染器自动解析 `__cause__`/`__context__`/`ExceptionGroup`，并递归脱敏 data URL、HTTP URL、Bearer/JWT、URI 凭据、查询参数与敏感 JSON 键；非 `full` 模式下 `ValidationError` 仅保留 `loc/type` 摘要，避免 `input_value` 泄露备注或模型输出。
+
+代表性结构化事件：`http.request.finished`、`thread.ready`、`run.submitted`、`worker.run.{claimed,started,succeeded,failed,cancelled,timed_out,lease_lost}`、`meal.{started,images.loaded,images.unavailable,context,agent.started,agent.finished,contract.invalid,finished,failed}`、`mcp.{oauth.finished,connected,capture.prefetched,tool.finished}`。
+
+## 验证与进一步阅读
+
+```bash
+NUTRIATHENA_SKIP_LOCAL_CONFIG=1 uv run pytest -q -m "not integration"
+uv run pytest -q -m integration
+```
+
+- [架构设计与配置参考](architecture.md)：分层依赖图、Run 状态机、餐食执行时序与全量配置表。
+- [Release 登记指南](release.md) · [Navicat 登记教程](navicat-release.md)：在 HealthMind 数据库登记与提升 Agent release。
+- [模块 README](../README.md)：本地安装、CLI 命令、Docker 部署与运维速查。
+- [模块 AGENTS.md](../AGENTS.md) · [根 AGENTS.md](../../AGENTS.md)：AI 导航与仓库规范。

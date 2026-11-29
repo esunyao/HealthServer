@@ -149,10 +149,10 @@ PY
 \set actor_id '操作者UUID'
 \set reason '登记餐食分析Agent'
 \set trace_id '本次登记追踪标识'
-\i 'E:/ProjectSpace/HealthServer/HealthMind/src/main/resources/db/manual/register_agent_release.sql'
+\i '<仓库根目录>/HealthMind/src/main/resources/db/manual/register_agent_release.sql'
 ```
 
-`600` 秒和 `1` 次仅演示参数形式，应按实际部署决定；服务器上路径不同则调整 `\i` 路径。大段 JSON 和标识会留在交互命令历史中，因此不得把凭据写进 schema 或变量。若执行报错，检查输出并确认事务已回滚，不要重复插入部分记录。
+`600` 秒和 `1` 次仅演示参数形式，应按实际部署决定；将 `<仓库根目录>` 替换为本机或服务器上的实际仓库路径。大段 JSON 和标识会留在交互命令历史中，因此不得把凭据写进 schema 或变量。若执行报错，检查输出并确认事务已回滚，不要重复插入部分记录。
 
 登记后查询并核对这条 candidate 和两个工具绑定：
 
@@ -178,7 +178,7 @@ WHERE rt.release_id = :'release_id'::uuid;
 同一 `psql` 会话中，保留前面的 `release_id`、`actor_id`、`reason` 和 `trace_id`，核对目标确实为 candidate 后执行：
 
 ```text
-\i 'E:/ProjectSpace/HealthServer/HealthMind/src/main/resources/db/manual/promote_workflow_release.sql'
+\i '<仓库根目录>/HealthMind/src/main/resources/db/manual/promote_workflow_release.sql'
 ```
 
 提升脚本会在事务中退役同任务类型的旧 production、提升 candidate 并写审计。提升后再次查询，确认目标为 `production`，且每个任务类型恰好一个 production。HealthMind 没找到 production 时会每 30 秒重试待处理事件；一旦提升成功，这些事件可能随下一次重试开始执行。随后观察任务状态及 Agent 日志，排查 `AGENT_DEPLOYMENT_MISSING`、认证或契约错误。
