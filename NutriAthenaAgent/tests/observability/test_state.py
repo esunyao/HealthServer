@@ -6,11 +6,11 @@ import logging
 import subprocess
 import sys
 
-import pytest
 from loguru import logger
 
+from nutriathena_agent.config import LoggingSettings
 from nutriathena_agent.observability import (
-    DebugLevel, DebugTracer, configure_logging, log_context, log_event, reset_logging,
+    DebugLevel, DebugTracer, LogFormat, LoggingManager, configure_logging, log_context, log_event, reset_logging,
 )
 
 
@@ -42,7 +42,10 @@ def test_reset_restores_every_intercepted_stdlib_logger():
 
 def test_configure_and_reset_preserve_external_loguru_patcher_and_sink(monkeypatch):
     received: list[str] = []
-    patcher = lambda record: record["extra"].update(external="preserved")
+
+    def patcher(record):
+        record["extra"].update(external="preserved")
+
     monkeypatch.setattr(logger._core, "patcher", patcher)
     handler_id = logger.add(lambda message: received.append(str(message)), format="{extra[external]} {message}")
     try:
@@ -151,3 +154,23 @@ def test_external_loguru_records_use_safe_application_sinks():
     assert event["trace_id"] == "external"
     assert "fake-token" not in event["message"]
     assert "example.test" not in event["message"]
+
+
+def test_logging_manager_accepts_typed_logging_settings_and_resets_cleanly():
+    stream = io.StringIO()
+    manager = LoggingManager()
+    settings = LoggingSettings(
+        level="WARNING",
+        format=LogFormat.JSON,
+        color="never",
+        file=None,
+        debug_level=DebugLevel.TRACE,
+    )
+    manager.configure(settings=settings, sink=stream, force=True)
+    try:
+        manager.log_event("manager.debug", level="DEBUG", ok=True)
+        event = json.loads(stream.getvalue())
+        assert event["event"] == "manager.debug"
+        assert event["ok"] is True
+    finally:
+        manager.reset()

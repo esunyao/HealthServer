@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 
 from ..runtime.paths import SKILLS_ROOT
@@ -49,11 +50,11 @@ def default_skill_root() -> Path:
     return SKILLS_ROOT
 
 
-def build_system_prompt(skill_root: str | Path | None = None) -> str:
-    root = Path(skill_root) if skill_root is not None else default_skill_root()
+@lru_cache(maxsize=8)
+def _assemble_prompt(resolved_root: Path) -> str:
     sections = [_BASE_PROMPT]
     for skill_name, relative_path in _SKILL_FILES:
-        path = root / skill_name / relative_path
+        path = resolved_root / skill_name / relative_path
         try:
             content = path.read_text(encoding="utf-8").strip()
         except (OSError, UnicodeError) as exception:
@@ -61,3 +62,8 @@ def build_system_prompt(skill_root: str | Path | None = None) -> str:
         sections.append(f"## 受控参考：{skill_name}/{relative_path}\n\n{content}")
     sections.append(_RUNTIME_CONTRACT)
     return "\n\n".join(sections)
+
+
+def build_system_prompt(skill_root: str | Path | None = None) -> str:
+    root = (Path(skill_root) if skill_root is not None else default_skill_root()).resolve()
+    return _assemble_prompt(root)

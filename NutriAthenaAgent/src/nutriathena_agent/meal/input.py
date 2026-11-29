@@ -1,44 +1,22 @@
-"""Prepare untrusted meal input and extract the final model text."""
+"""Prepare untrusted meal input payloads and extract final model text."""
 
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any
 
-from ..config import MealSettings
-from ..integrations.media import CapturedImage
+from langchain_core.messages import HumanMessage
+
+from ..integrations.media import CapturedImage, image_message_parts
 
 
-def _load_evidence(path: str | Path | None, settings: MealSettings) -> Any:
-    if path is None:
-        return []
-    evidence_path = Path(path).expanduser()
-    try:
-        if not evidence_path.is_file():
-            raise ValueError(f"知识库证据文件不存在：{evidence_path}")
-        with evidence_path.open("rb") as evidence_file:
-            raw_bytes = evidence_file.read(settings.max_evidence_bytes + 1)
-    except (OSError, UnicodeError) as exception:
-        raise ValueError(f"无法读取知识库证据文件：{evidence_path}") from exception
-    if len(raw_bytes) > settings.max_evidence_bytes:
-        raise ValueError(
-            f"知识库证据文件超过 {settings.max_evidence_bytes // 1024} KiB"
-        )
-    try:
-        raw = raw_bytes.decode("utf-8")
-    except UnicodeError as exception:
-        raise ValueError(f"知识库证据文件不是 UTF-8：{evidence_path}") from exception
-    try:
-        evidence = json.loads(raw)
-    except json.JSONDecodeError as exception:
-        raise ValueError("知识库证据文件不是有效 JSON") from exception
-    if not isinstance(evidence, (dict, list)):
-        raise ValueError("知识库证据 JSON 顶层必须是对象或数组")
-    return evidence
-
-
-def _meal_request(note: str | None, evidence: Any, images: list[CapturedImage]) -> str:
+def build_meal_request_text(
+    note: str | None,
+    images: list[CapturedImage],
+    *,
+    evidence: Any = None,
+) -> str:
+    """Wrap untrusted meal notes and image names inside a non-executable JSON payload."""
     evidence_available = evidence not in (None, {}, [])
     analysis_input = {
         "meal_notes": note or None,
@@ -53,7 +31,20 @@ def _meal_request(note: str | None, evidence: Any, images: list[CapturedImage]) 
     )
 
 
-def _final_text(result: dict[str, Any]) -> str:
+def build_meal_user_message(
+    note: str | None,
+    images: list[CapturedImage],
+) -> tuple[HumanMessage, int]:
+    """Assemble the multimodal HumanMessage and return ``(message, part_count)``."""
+    parts: list[dict[str, object]] = [
+        {"type": "text", "text": build_meal_request_text(note, images)},
+        *image_message_parts(images),
+    ]
+    return HumanMessage(content=parts), len(parts)
+
+
+def extract_final_text(result: dict[str, Any]) -> str:
+    """Extract the final assistant text block from a LangChain agent state dict."""
     messages = result.get("messages")
     if not isinstance(messages, list) or not messages:
         raise ValueError("Agent did not return a final message")

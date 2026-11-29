@@ -1,41 +1,39 @@
-"""Per-attempt read-only MCP tools and SDK metadata transport."""
+"""Per-attempt read-only MCP tool bindings and reserved `_meta` transport."""
 
 from __future__ import annotations
 
 import re
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any
 from uuid import UUID, uuid5
 
 from langchain_core.tools import BaseTool, tool
 
 from ...observability import log_event, log_exception
-from .context import McpSetupError, _context_json
+from .context import CaptureContext, McpSetupError, decode_context_payload
 
 CAPTURE_CONTEXT_TOOL = "nutrimemo.capture_context.get"
-
-
 NUTRITION_CONTEXT_TOOL = "orion.nutrition_context.get"
+REQUIRED_CONTEXT_TOOLS = frozenset({"capture_context", "nutrition_context"})
+
+_TOOL_DESCRIPTIONS = {
+    "capture_context": (
+        "Read authorized capture metadata for this task. "
+        "The tool is already bound to its task and attempt."
+    ),
+    "nutrition_context": (
+        "Read authorized minimal nutrition context for this task. "
+        "The tool is already bound to its task and attempt."
+    ),
+}
 
 
-@dataclass
-class McpToolBindings:
-    client: Any
-    tools: list[BaseTool]
-    called: set[str]
-    presented: set[str] = field(default_factory=set)
-    capture_payload: dict[str, Any] | None = None
+class McpSdkRemoteTool:
+    """Thin adapter around MCP ClientSession that preserves reserved per-call `_meta`."""
 
-    async def aclose(self) -> None:
-        if self.client is not None:
-            await self.client.aclose()
-
-
-class _McpSdkRemoteTool:
-    """Small adapter that preserves MCP's reserved per-call `_meta` field."""
-
-    def __init__(self, session: Any, name: str):
+    def __init__(self, session: Any, name: str) -> None:
         self.session = session
         self.name = name
 
@@ -49,19 +47,19 @@ class _McpSdkRemoteTool:
         )
 
 
-def _normalized_tool_name(name: str) -> str:
+def normalize_tool_name(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
 
 
-def _find_tool(
+def find_required_tool(
     tools: Iterable[Any], expected: str, *, stage: str = "list_tools"
 ) -> Any:
-    normalized = _normalized_tool_name(expected)
+    normalized = normalize_tool_name(expected)
     matches = [
         remote
         for remote in tools
-        if _normalized_tool_name(remote.name) == normalized
-        or _normalized_tool_name(remote.name).endswith(f"_{normalized}")
+        if normalize_tool_name(remote.name) == normalized
+        or normalize_tool_name(remote.name).endswith(f"_{normalized}")
     ]
     if len(matches) != 1:
         raise McpSetupError(
@@ -71,8 +69,8 @@ def _find_tool(
     return matches[0]
 
 
-def _stable_tool_call_id(attempt_id: str, full_tool_code: str) -> str:
-    """Reuse one MCP audit UUID for retries of this tool in this attempt."""
+def stable_tool_call_id(attempt_id: str, full_tool_code: str) -> str:
+    """Derive one stable audit UUIDv5 per attempt and full MCP tool code."""
     try:
         namespace = UUID(attempt_id)
     except ValueError as exception:
@@ -80,14 +78,13 @@ def _stable_tool_call_id(attempt_id: str, full_tool_code: str) -> str:
     return str(uuid5(namespace, full_tool_code))
 
 
-async def _invoke_remote(
+async def invoke_remote_tool(
     remote: Any, arguments: dict[str, str], tool_call_id: str
 ) -> Any:
     invoke_with_meta = getattr(remote, "invoke_with_meta", None)
     if invoke_with_meta is not None:
         return await invoke_with_meta(arguments, tool_call_id)
-    # Compatibility for local/fake LangChain tools. Production uses the MCP
-    # SDK directly because langchain-mcp-adapters drops the reserved `_meta`.
+    # Fallback for offline LangChain tool doubles; production uses McpSdkRemoteTool.
     return await remote.ainvoke(
         {
             "type": "tool_call",
@@ -99,6 +96,20 @@ async def _invoke_remote(
     )
 
 
+@dataclass
+class AttemptContextToolset:
+    """Bound read-only context tools and invocation accounting for a single attempt."""
+
+    tools: list[BaseTool]
+    called: set[str] = field(default_factory=set)
+    presented: set[str] = field(default_factory=set)
+    capture_payload: dict[str, Any] = field(default_factory=dict)
+    capture_context: CaptureContext | None = None
+
+    def missing_required_tools(self) -> list[str]:
+        return sorted(REQUIRED_CONTEXT_TOOLS - self.presented)
+
+
 def bind_context_tools(
     remote_tools: Iterable[Any],
     *,
@@ -106,29 +117,31 @@ def bind_context_tools(
     attempt_id: str,
     cached_context: dict[str, str] | None = None,
     capture_payload: dict[str, Any] | None = None,
-) -> tuple[list[BaseTool], set[str], set[str]]:
-    """Expose only the two approved reads, bound to stable per-attempt IDs.
-
-    Production prefetches capture metadata once to obtain its signed image URLs;
-    the model-facing capture tool returns that sanitized response. Other tools
-    keep their existing model-driven invocation timing. The optional cached
-    path is also useful for offline tests.
-    """
-    called: set[str] = set()
-    presented: set[str] = set()
-    attempted: set[str] = set()
-    remote_tools = list(remote_tools)
-    capture = _find_tool(remote_tools, CAPTURE_CONTEXT_TOOL)
-    nutrition = _find_tool(remote_tools, NUTRITION_CONTEXT_TOOL)
-    remotes = {
-        "capture_context": (capture, CAPTURE_CONTEXT_TOOL, True),
-        "nutrition_context": (nutrition, NUTRITION_CONTEXT_TOOL, False),
+    capture_context: CaptureContext | None = None,
+    prefetched_tools: Iterable[str] = (),
+) -> AttemptContextToolset:
+    """Bind the two allowlisted HealthMind reads to fixed task/attempt audit IDs."""
+    remotes_list = list(remote_tools)
+    capture_remote = find_required_tool(remotes_list, CAPTURE_CONTEXT_TOOL)
+    nutrition_remote = find_required_tool(remotes_list, NUTRITION_CONTEXT_TOOL)
+    tool_specs = {
+        "capture_context": (capture_remote, CAPTURE_CONTEXT_TOOL, True),
+        "nutrition_context": (nutrition_remote, NUTRITION_CONTEXT_TOOL, False),
     }
 
-    def make_wrapper(name: str, description: str) -> BaseTool:
-        remote, full_tool_code, is_capture = remotes[name]
+    toolset = AttemptContextToolset(
+        tools=[],
+        called=set(prefetched_tools),
+        presented=set(),
+        capture_payload=capture_payload if capture_payload is not None else {},
+        capture_context=capture_context,
+    )
+    attempted: set[str] = set()
 
-        @tool(name, description=description)
+    def make_wrapper(name: str) -> BaseTool:
+        remote, full_tool_code, is_capture = tool_specs[name]
+
+        @tool(name, description=_TOOL_DESCRIPTIONS[name])
         async def call_bound_context() -> str:
             if name in attempted:
                 raise RuntimeError(f"{name} may be called only once for one meal run")
@@ -138,15 +151,17 @@ def bind_context_tools(
                 if cached_context is not None and name in cached_context:
                     result = cached_context[name]
                 else:
-                    raw = await _invoke_remote(
+                    raw = await invoke_remote_tool(
                         remote,
                         {"taskId": task_id, "attemptId": attempt_id},
-                        _stable_tool_call_id(attempt_id, full_tool_code),
+                        stable_tool_call_id(attempt_id, full_tool_code),
                     )
-                    result, raw_payload = _context_json(raw, capture=is_capture)
-                    if is_capture and capture_payload is not None:
-                        capture_payload.update(raw_payload)
-                    called.add(name)
+                    decoded = decode_context_payload(raw, capture=is_capture)
+                    result = decoded.safe_json
+                    if is_capture:
+                        toolset.capture_payload.update(decoded.raw_payload)
+                        toolset.capture_context = decoded.capture_context
+                    toolset.called.add(name)
             except Exception as exception:
                 log_exception(
                     "mcp.tool.finished",
@@ -171,19 +186,13 @@ def bind_context_tools(
                 duration_ms=int((time.perf_counter() - started) * 1000),
                 result_chars=len(result),
             )
-            presented.add(name)
+            toolset.presented.add(name)
             return result
 
         return call_bound_context
 
-    tools = [
-        make_wrapper(
-            "capture_context",
-            "Read authorized capture metadata for this task. The tool is already bound to its task and attempt.",
-        ),
-        make_wrapper(
-            "nutrition_context",
-            "Read authorized minimal nutrition context for this task. The tool is already bound to its task and attempt.",
-        ),
+    toolset.tools = [
+        make_wrapper("capture_context"),
+        make_wrapper("nutrition_context"),
     ]
-    return tools, called, presented
+    return toolset

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -16,6 +17,8 @@ from ..runtime.paths import MIGRATIONS_ROOT
 SCHEMA = "nutriathena_agent"
 MIGRATIONS_DIR = MIGRATIONS_ROOT
 _MIGRATION_NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
+# Stable across runtime versions; unrelated to Python import paths.
+_MIGRATION_LOCK_KEY = "nutriathena_agent.migrations"
 
 # The original 0001 was applied from Windows with CRLF, while Git stores LF.
 # These exact known hashes differ only in line endings; no other bytes qualify.
@@ -29,6 +32,18 @@ _LEGACY_CHECKSUM_EQUIVALENTS = {
 }
 
 
+class MigrationError(RuntimeError):
+    """A migration is missing, changed after apply, or cannot be applied."""
+
+
+@dataclass(frozen=True)
+class _MigrationScript:
+    version: int
+    name: str
+    sql: str
+    checksum: str
+
+
 def _checksum_matches(script_name: str, actual: str, recorded: str) -> bool:
     if actual == recorded:
         return True
@@ -36,12 +51,8 @@ def _checksum_matches(script_name: str, actual: str, recorded: str) -> bool:
     return actual in equivalents and recorded in equivalents
 
 
-class MigrationError(RuntimeError):
-    """A migration is missing, changed after apply, or cannot be applied."""
-
-
-def apply_migrations(pool: Any, migrations_dir: Path = MIGRATIONS_DIR) -> list[str]:
-    scripts: list[tuple[int, Path, str, str]] = []
+def _discover_scripts(migrations_dir: Path) -> list[_MigrationScript]:
+    scripts: list[_MigrationScript] = []
     for path in sorted(migrations_dir.glob("*.sql")):
         match = _MIGRATION_NAME.fullmatch(path.name)
         if match is None:
@@ -54,14 +65,21 @@ def apply_migrations(pool: Any, migrations_dir: Path = MIGRATIONS_DIR) -> list[s
         except UnicodeDecodeError as exception:
             raise MigrationError(f"迁移文件不是 UTF-8：{path.name}") from exception
         scripts.append(
-            (int(match.group(1)), path, sql, hashlib.sha256(raw).hexdigest())
+            _MigrationScript(
+                version=int(match.group(1)),
+                name=path.name,
+                sql=sql,
+                checksum=hashlib.sha256(raw).hexdigest(),
+            )
         )
-
     if not scripts:
         raise MigrationError("没有找到 NutriAthenaAgent SQL 迁移文件")
-    if len({version for version, *_ in scripts}) != len(scripts):
+    if len({script.version for script in scripts}) != len(scripts):
         raise MigrationError("NutriAthenaAgent 迁移版本号重复")
+    return scripts
 
+
+def _ensure_ledger_table(pool: Any) -> None:
     with pool.connection() as connection:
         connection.execute(f"CREATE SCHEMA IF NOT EXISTS {SCHEMA}")
         connection.execute(
@@ -77,62 +95,66 @@ def apply_migrations(pool: Any, migrations_dir: Path = MIGRATIONS_DIR) -> list[s
             """
         )
 
+
+def apply_migrations(pool: Any, migrations_dir: Path = MIGRATIONS_DIR) -> list[str]:
+    scripts = _discover_scripts(migrations_dir)
+    _ensure_ledger_table(pool)
+
     applied_names: list[str] = []
     applied_details: list[tuple[str, int, int]] = []
     with pool.connection() as connection:
         with connection.transaction():
             connection.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                # Stable across runtime versions; unrelated to Python import paths.
-                ("nutriathena_agent.migrations",),
+                (_MIGRATION_LOCK_KEY,),
             )
             with connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute(
                     f"SELECT version, script_name, checksum_sha256 FROM {SCHEMA}.schema_migrations"
                 )
                 applied = {row["version"]: row for row in cursor.fetchall()}
-                known_versions = {version for version, *_ in scripts}
+                known_versions = {script.version for script in scripts}
                 unknown = sorted(set(applied) - known_versions)
                 if unknown:
                     raise MigrationError(
                         f"数据库包含当前代码不认识的迁移版本：{unknown}"
                     )
 
-                for version, path, sql, checksum in scripts:
-                    existing = applied.get(version)
+                for script in scripts:
+                    existing = applied.get(script.version)
                     if existing is not None:
                         recorded_checksum = existing["checksum_sha256"].strip()
                         if existing[
                             "script_name"
-                        ] != path.name or not _checksum_matches(
-                            path.name, checksum, recorded_checksum
+                        ] != script.name or not _checksum_matches(
+                            script.name, script.checksum, recorded_checksum
                         ):
                             raise MigrationError(
-                                f"已应用的迁移文件或校验和发生变化：{path.name}"
+                                f"已应用的迁移文件或校验和发生变化：{script.name}"
                             )
-                        if recorded_checksum != checksum:
+                        if recorded_checksum != script.checksum:
                             log_event(
                                 "migration.checksum.line_endings_compatible",
                                 level="WARNING",
-                                file=path.name,
-                                version=version,
+                                file=script.name,
+                                version=script.version,
                             )
                         log_event(
                             "migration.skipped",
                             level="DEBUG",
-                            file=path.name,
-                            version=version,
+                            file=script.name,
+                            version=script.version,
                         )
                         continue
 
                     log_event(
                         "migration.applying",
                         level="INFO",
-                        file=path.name,
-                        version=version,
+                        file=script.name,
+                        version=script.version,
                     )
                     started = perf_counter()
-                    cursor.execute(sql, prepare=False)
+                    cursor.execute(script.sql, prepare=False)
                     elapsed_ms = max(0, int((perf_counter() - started) * 1000))
                     cursor.execute(
                         f"""
@@ -140,10 +162,11 @@ def apply_migrations(pool: Any, migrations_dir: Path = MIGRATIONS_DIR) -> list[s
                             (version, script_name, checksum_sha256, execution_ms)
                         VALUES (%s, %s, %s, %s)
                         """,
-                        (version, path.name, checksum, elapsed_ms),
+                        (script.version, script.name, script.checksum, elapsed_ms),
                     )
-                    applied_details.append((path.name, version, elapsed_ms))
-                    applied_names.append(path.name)
+                    applied_details.append((script.name, script.version, elapsed_ms))
+                    applied_names.append(script.name)
+
     for script_name, version, elapsed_ms in applied_details:
         log_event(
             "migration.applied",

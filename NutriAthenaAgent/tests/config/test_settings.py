@@ -3,6 +3,7 @@ import os
 import pytest
 
 from nutriathena_agent.config import loader
+from nutriathena_agent.observability import DebugLevel, LogFormat
 
 
 @pytest.fixture(autouse=True)
@@ -51,14 +52,20 @@ def runtime_environment(monkeypatch):
     "shell,dotenv,expected",
     [("shell", "dotenv", "shell"), (None, "dotenv", "dotenv"), (None, "", "yaml")],
 )
-def test_local_config_precedence(local_config, monkeypatch, shell, dotenv, expected):
+def test_local_config_precedence_without_mutating_os_environ(
+    local_config, monkeypatch, shell, dotenv, expected
+):
     env_file, yaml_file = local_config
     env_file.write_text(f"NUTRIATHENA_MODEL_ID={dotenv}\n", encoding="utf-8")
     yaml_file.write_text("model: {id: yaml}\n", encoding="utf-8")
     if shell is not None:
         monkeypatch.setenv(loader.MODEL_VAR, shell)
-    loader.load_env()
-    assert os.environ[loader.MODEL_VAR] == expected
+    before = dict(os.environ)
+
+    resolved = loader.resolve_config_env()
+
+    assert resolved[loader.MODEL_VAR] == expected
+    assert dict(os.environ) == before
 
 
 def test_yaml_mapping_and_literal_dotenv_values(local_config, monkeypatch):
@@ -76,13 +83,15 @@ def test_yaml_mapping_and_literal_dotenv_values(local_config, monkeypatch):
         "debug: off\nlog: {file: ''}\n",
         encoding="utf-8",
     )
+    before = dict(os.environ)
+
     settings = loader.load_meal_settings()
+
     assert settings.api_key == "test=${literal}"
     assert settings.mcp_scopes == "yaml.scope"
     assert settings.media_allowed_hosts == {"media.example.test", "*.example.test"}
-    assert settings.debug_level.value == "off"
-    assert "NUTRIATHENA_LOG_FILE" not in os.environ
-    assert "UNRELATED_CONFIG" not in os.environ
+    assert settings.debug_level is DebugLevel.OFF
+    assert dict(os.environ) == before
 
 
 @pytest.mark.parametrize(
@@ -93,7 +102,7 @@ def test_invalid_yaml_does_not_disclose_input(local_config, content, message):
     _, yaml_file = local_config
     yaml_file.write_text(content, encoding="utf-8")
     with pytest.raises(RuntimeError, match=message) as error:
-        loader.load_env()
+        loader.resolve_config_env()
     assert "private-test-key" not in str(error.value)
     assert error.value.__cause__ is None
 
@@ -103,8 +112,8 @@ def test_skip_local_config_ignores_both_files(local_config, monkeypatch):
     env_file.write_text("NUTRIATHENA_MODEL_ID=dotenv\n", encoding="utf-8")
     yaml_file.write_text("not: [valid", encoding="utf-8")
     monkeypatch.setenv("NUTRIATHENA_SKIP_LOCAL_CONFIG", "1")
-    loader.load_env()
-    assert loader.MODEL_VAR not in os.environ
+    resolved = loader.resolve_config_env()
+    assert loader.MODEL_VAR not in resolved
 
 
 def test_csv_hosts_debug_alias_and_secret_repr(monkeypatch):
@@ -115,9 +124,47 @@ def test_csv_hosts_debug_alias_and_secret_repr(monkeypatch):
     monkeypatch.setenv("NUTRIATHENA_DEBUG", "yes")
     settings = loader.load_meal_settings()
     assert settings.media_allowed_hosts == {"media.example.test", "*.example.test", "*"}
-    assert settings.debug_level.value == "trace"
+    assert settings.debug_level is DebugLevel.TRACE
     assert "unit-test-key" not in repr(settings)
     assert "unit-test-secret" not in repr(settings)
+
+
+def test_explicit_debug_override_wins_over_shell_without_mutating_env(monkeypatch):
+    runtime_environment(monkeypatch)
+    monkeypatch.setenv("NUTRIATHENA_DEBUG", "trace")
+
+    settings = loader.load_runtime_settings(debug_override="off")
+    logging_settings = loader.load_logging_settings(debug_override="full")
+
+    assert settings.debug_level is DebugLevel.OFF
+    assert logging_settings.debug_level is DebugLevel.FULL
+    assert os.environ["NUTRIATHENA_DEBUG"] == "trace"
+
+
+def test_logging_migration_and_smoke_settings_are_typed_and_safe(monkeypatch):
+    runtime_environment(monkeypatch)
+    monkeypatch.setenv("NUTRIATHENA_LOG_FORMAT", "json")
+    monkeypatch.setenv("NUTRIATHENA_LOG_LEVEL", "warn")
+    monkeypatch.setenv("NUTRIATHENA_LOG_COLOR", "never")
+    monkeypatch.setenv("NUTRIATHENA_LOG_FILE", "logs/agent.log")
+    monkeypatch.setenv("NUTRIATHENA_SMOKE_TOKEN_URL", "https://issuer.example.test/token")
+    monkeypatch.setenv("NUTRIATHENA_SMOKE_CLIENT_ID", "smoke-client")
+    monkeypatch.setenv("NUTRIATHENA_SMOKE_CLIENT_SECRET", "super-secret")
+
+    log_settings = loader.load_logging_settings()
+    migration_settings = loader.load_migration_settings()
+    runtime_settings = loader.load_runtime_settings()
+    smoke_settings = loader.load_smoke_settings(runtime_settings)
+
+    assert log_settings.format is LogFormat.JSON
+    assert log_settings.level == "WARNING"
+    assert log_settings.color == "never"
+    assert log_settings.file == "logs/agent.log"
+    assert migration_settings.database_url == "postgresql://test-only"
+    assert "postgresql://test-only" not in repr(migration_settings)
+    assert smoke_settings.base_url == "http://127.0.0.1:8101"
+    assert smoke_settings.scope == runtime_settings.oauth_scope
+    assert "super-secret" not in repr(smoke_settings)
 
 
 @pytest.mark.parametrize(

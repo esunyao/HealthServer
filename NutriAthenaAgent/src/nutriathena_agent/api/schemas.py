@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-
 
 _SHA256 = r"^[0-9a-f]{64}$"
 
@@ -38,6 +38,16 @@ class ThreadResponse(BaseModel):
 
     thread_id: UUID
     metadata: ThreadIdentityMetadata
+
+    @classmethod
+    def from_record(cls, row: Mapping[str, Any]) -> ThreadResponse:
+        return cls(
+            thread_id=row["thread_id"],
+            metadata=ThreadIdentityMetadata(
+                task_id=row["task_id"],
+                attempt_id=row["attempt_id"],
+            ),
+        )
 
 
 class RunInput(BaseModel):
@@ -91,31 +101,24 @@ class RunResponse(BaseModel):
     error_code: str | None = None
     error_message: str | None = None
 
-
-def _thread_response(row: dict[str, Any]) -> ThreadResponse:
-    return ThreadResponse(
-        thread_id=row["thread_id"],
-        metadata={"task_id": row["task_id"], "attempt_id": row["attempt_id"]},
-    )
-
-
-def _run_response(row: dict[str, Any]) -> RunResponse:
-    return RunResponse(
-        run_id=row["run_id"],
-        thread_id=row["thread_id"],
-        task_id=row["task_id"],
-        attempt_id=row["attempt_id"],
-        assistant_id=row["agent_assistant_id"],
-        status=row["status"],
-        metadata={
-            "task_id": row["task_id"],
-            "attempt_id": row["attempt_id"],
-            "release_id": row["release_id"],
-            "artifact_sha256": row["agent_artifact_sha256"].strip(),
-        },
-        created_at=row["created_at"],
-        started_at=row.get("started_at"),
-        completed_at=row.get("completed_at"),
-        error_code=row.get("error_code"),
-        error_message=row.get("error_message"),
-    )
+    @classmethod
+    def from_record(cls, row: Mapping[str, Any]) -> RunResponse:
+        return cls(
+            run_id=row["run_id"],
+            thread_id=row["thread_id"],
+            task_id=row["task_id"],
+            attempt_id=row["attempt_id"],
+            assistant_id=row["agent_assistant_id"],
+            status=row["status"],
+            metadata=RunIdentityMetadata(
+                task_id=row["task_id"],
+                attempt_id=row["attempt_id"],
+                release_id=row["release_id"],
+                artifact_sha256=str(row["agent_artifact_sha256"]).strip(),
+            ),
+            created_at=row["created_at"],
+            started_at=row.get("started_at"),
+            completed_at=row.get("completed_at"),
+            error_code=row.get("error_code"),
+            error_message=row.get("error_message"),
+        )

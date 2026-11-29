@@ -1,4 +1,4 @@
-"""Domain redaction shared by structured fields, content blocks and exceptions."""
+"""Domain redaction shared by structured fields, content blocks, MCP context, and exceptions."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from typing import Any
 
 MAX_FIELD_CHARS = 64 * 1024
 
+URL_PATTERN = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
 _DATA_URL_PATTERN = re.compile(r"data:[^\s\"'<>]+", re.IGNORECASE)
-_URL_PATTERN = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
 _BEARER_PATTERN = re.compile(r"(?i)\bbearer\s+\S+")
 _JWT_PATTERN = re.compile(
     r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"
@@ -28,7 +28,9 @@ _JSON_SECRET_PATTERN = re.compile(
 _PYDANTIC_INPUT_PATTERN = re.compile(
     r"input_value=.*?(?=,\s*input_type=|\n|$)", re.DOTALL
 )
-_SENSITIVE_KEY_PARTS = (
+_NON_ALNUM_PATTERN = re.compile(r"[^a-z0-9]")
+
+SENSITIVE_KEY_PARTS = (
     "token",
     "secret",
     "authorization",
@@ -42,6 +44,10 @@ _SENSITIVE_KEY_PARTS = (
 _ANSI_PATTERN = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
 
 
+def normalize_key(key: Any) -> str:
+    return _NON_ALNUM_PATTERN.sub("", str(key).lower())
+
+
 def truncate(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
@@ -52,7 +58,7 @@ def redact_text(text: str, *, content: bool = False) -> str:
     """Remove credentials, URLs, terminal escapes and validation inputs."""
     redacted = _ANSI_PATTERN.sub("", text)
     redacted = _DATA_URL_PATTERN.sub("[data-url omitted]", redacted)
-    redacted = _URL_PATTERN.sub("[URL removed]", redacted)
+    redacted = URL_PATTERN.sub("[URL removed]", redacted)
     redacted = _BEARER_PATTERN.sub("Bearer [redacted]", redacted)
     redacted = _JWT_PATTERN.sub("[jwt removed]", redacted)
     redacted = _JSON_SECRET_PATTERN.sub(r'\1"[redacted]"', redacted)
@@ -64,8 +70,8 @@ def redact_text(text: str, *, content: bool = False) -> str:
 
 
 def is_sensitive_key(key: Any) -> bool:
-    normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
-    return any(part in normalized for part in _SENSITIVE_KEY_PARTS)
+    normalized = normalize_key(key)
+    return any(part in normalized for part in SENSITIVE_KEY_PARTS)
 
 
 def safe_value(value: Any, *, content: bool) -> Any:

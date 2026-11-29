@@ -14,12 +14,14 @@ import pytest
 from mcp.types import CallToolResult, TextContent
 
 from nutriathena_agent.config import MealSettings
+from nutriathena_agent.integrations import auth as auth_module
 from nutriathena_agent.integrations.mcp import (
     CAPTURE_CONTEXT_TOOL,
     NUTRITION_CONTEXT_TOOL,
+    HealthMindMcpSession,
     McpSetupError,
-    _stable_tool_call_id,
     connect_healthmind_mcp,
+    stable_tool_call_id,
 )
 from nutriathena_agent.integrations.mcp import client as mcp_client
 from nutriathena_agent.observability import DebugLevel, configure_logging, log_exception
@@ -48,7 +50,7 @@ def install_oauth_transport(monkeypatch, handler):
         clients.append(kwargs)
         return real_client(transport=httpx.MockTransport(handler), **kwargs)
 
-    monkeypatch.setattr(mcp_client.httpx, "AsyncClient", create_client)
+    monkeypatch.setattr(auth_module.httpx, "AsyncClient", create_client)
     return clients
 
 
@@ -63,7 +65,9 @@ def sdk(monkeypatch):
         cleanup_failure=None,
         names=[CAPTURE_CONTEXT_TOOL, NUTRITION_CONTEXT_TOOL],
         capture_result=CallToolResult(
-            content=[TextContent(type="text", text=json.dumps(capture_payload(notes="米饭约半碗")))],
+            content=[
+                TextContent(type="text", text=json.dumps(capture_payload(notes="米饭约半碗")))
+            ],
         ),
         nutrition_result=CallToolResult(content=[], structuredContent={"age_years": 18}),
     )
@@ -118,7 +122,9 @@ def sdk(monkeypatch):
     return state
 
 
-def test_sdk_lifecycle_prefetches_capture_once_and_defers_nutrition(monkeypatch, settings, sdk):
+def test_sdk_lifecycle_supports_async_context_manager_and_defers_nutrition(
+    monkeypatch, settings, sdk
+):
     oauth_requests = []
 
     def oauth_response(request):
@@ -128,44 +134,62 @@ def test_sdk_lifecycle_prefetches_capture_once_and_defers_nutrition(monkeypatch,
     clients = install_oauth_transport(monkeypatch, oauth_response)
 
     async def invoke():
-        bindings = await connect_healthmind_mcp(settings, task_id=TASK_ID, attempt_id=ATTEMPT_ID)
-        assert bindings.called == {"capture_context"}
-        assert bindings.presented == set()
-        assert [item[0] for item in sdk.calls] == [CAPTURE_CONTEXT_TOOL]
-        assert bindings.capture_payload["notes"] == "米饭约半碗"
-        assert bindings.capture_payload["image_urls"][0]["url"] == "https://media.example.test/signed"
-        safe_capture = json.loads(await bindings.tools[0].ainvoke({}))
-        assert safe_capture["notes"] == "米饭约半碗"
-        assert safe_capture["confirmed_image_count"] == 1
-        assert "image_urls" not in safe_capture
-        assert "capture_session_id" not in safe_capture
-        assert len(sdk.calls) == 1
-        assert bindings.presented == {"capture_context"}
-        assert json.loads(await bindings.tools[1].ainvoke({})) == {"age_years": 18}
-        assert bindings.called == bindings.presented == {"capture_context", "nutrition_context"}
-        with pytest.raises(RuntimeError, match="only once"):
-            await bindings.tools[0].ainvoke({})
-        with pytest.raises(RuntimeError, match="only once"):
-            await bindings.tools[1].ainvoke({})
-        await bindings.aclose()
-        await bindings.aclose()
+        async with await HealthMindMcpSession.connect(
+            settings, task_id=TASK_ID, attempt_id=ATTEMPT_ID
+        ) as session:
+            assert session.called == {"capture_context"}
+            assert session.presented == set()
+            assert [item[0] for item in sdk.calls] == [CAPTURE_CONTEXT_TOOL]
+            assert session.capture_context is not None
+            assert session.capture_context.notes == "米饭约半碗"
+            assert (
+                session.capture_payload["image_urls"][0]["url"]
+                == "https://media.example.test/signed"
+            )
+            safe_capture = json.loads(await session.tools[0].ainvoke({}))
+            assert safe_capture["notes"] == "米饭约半碗"
+            assert safe_capture["confirmed_image_count"] == 1
+            assert "image_urls" not in safe_capture
+            assert "capture_session_id" not in safe_capture
+            assert len(sdk.calls) == 1
+            assert session.presented == {"capture_context"}
+            assert json.loads(await session.tools[1].ainvoke({})) == {"age_years": 18}
+            assert session.called == session.presented == {"capture_context", "nutrition_context"}
+            with pytest.raises(RuntimeError, match="only once"):
+                await session.tools[0].ainvoke({})
+            with pytest.raises(RuntimeError, match="only once"):
+                await session.tools[1].ainvoke({})
+        # Idempotent close after context exit
+        await session.aclose()
 
     asyncio.run(invoke())
     assert sdk.calls == [
         (
             name,
             {"taskId": TASK_ID, "attemptId": ATTEMPT_ID},
-            {"tool_call_id": _stable_tool_call_id(ATTEMPT_ID, name)},
+            {"tool_call_id": stable_tool_call_id(ATTEMPT_ID, name)},
         )
         for name in (CAPTURE_CONTEXT_TOOL, NUTRITION_CONTEXT_TOOL)
     ]
-    assert sdk.events == ["stream.open", "session.open", "initialize", "list_tools", "session.close", "stream.close"]
-    assert sdk.stream_options == [(settings.mcp_url, {
-        "headers": {"Authorization": "Bearer synthetic-access-token"},
-        "timeout": 20,
-        "sse_read_timeout": 20,
-    })]
-    assert clients == [{"timeout": 15, "follow_redirects": False}]
+    assert sdk.events == [
+        "stream.open",
+        "session.open",
+        "initialize",
+        "list_tools",
+        "session.close",
+        "stream.close",
+    ]
+    assert sdk.stream_options == [
+        (
+            settings.mcp_url,
+            {
+                "headers": {"Authorization": "Bearer synthetic-access-token"},
+                "timeout": 20,
+                "sse_read_timeout": 20,
+            },
+        )
+    ]
+    assert clients == [{"timeout": 15.0, "follow_redirects": False}]
     assert len(oauth_requests) == 1
     assert parse_qs(oauth_requests[0].content.decode()) == {
         "grant_type": ["client_credentials"],
@@ -176,10 +200,15 @@ def test_sdk_lifecycle_prefetches_capture_once_and_defers_nutrition(monkeypatch,
 
 
 @pytest.mark.parametrize("stage", ["connect", "initialize", "list_tools", "capture_prefetch", "bind_tools"])
-def test_connection_failure_keeps_stage_and_root_cause_and_closes_resources(monkeypatch, settings, sdk, stage):
-    install_oauth_transport(monkeypatch, lambda request: httpx.Response(200, json={"access_token": "synthetic-token"}))
+def test_connection_failure_keeps_stage_and_root_cause_and_closes_resources(
+    monkeypatch, settings, sdk, stage
+):
+    install_oauth_transport(
+        monkeypatch, lambda request: httpx.Response(200, json={"access_token": "synthetic-token"})
+    )
     sdk.fail_stage = stage
     if stage == "bind_tools":
+
         def fail_bind(*args, **kwargs):
             raise sdk.failure
 
@@ -194,7 +223,9 @@ def test_connection_failure_keeps_stage_and_root_cause_and_closes_resources(monk
 
 
 def test_missing_required_tool_fails_before_capture_prefetch(monkeypatch, settings, sdk):
-    install_oauth_transport(monkeypatch, lambda request: httpx.Response(200, json={"access_token": "synthetic-token"}))
+    install_oauth_transport(
+        monkeypatch, lambda request: httpx.Response(200, json={"access_token": "synthetic-token"})
+    )
     sdk.names = [CAPTURE_CONTEXT_TOOL]
     with pytest.raises(McpSetupError) as caught:
         asyncio.run(connect_healthmind_mcp(settings, task_id=TASK_ID, attempt_id=ATTEMPT_ID))
@@ -203,9 +234,15 @@ def test_missing_required_tool_fails_before_capture_prefetch(monkeypatch, settin
     assert sdk.events[-2:] == ["session.close", "stream.close"]
 
 
-def test_prefetch_error_result_never_exposes_bindings_or_calls_nutrition(monkeypatch, settings, sdk):
-    install_oauth_transport(monkeypatch, lambda request: httpx.Response(200, json={"access_token": "synthetic-token"}))
-    sdk.capture_result = CallToolResult(content=[], structuredContent=capture_payload(), isError=True)
+def test_prefetch_error_result_never_exposes_bindings_or_calls_nutrition(
+    monkeypatch, settings, sdk
+):
+    install_oauth_transport(
+        monkeypatch, lambda request: httpx.Response(200, json={"access_token": "synthetic-token"})
+    )
+    sdk.capture_result = CallToolResult(
+        content=[], structuredContent=capture_payload(), isError=True
+    )
     with pytest.raises(McpSetupError, match="tool returned an error") as caught:
         asyncio.run(connect_healthmind_mcp(settings, task_id=TASK_ID, attempt_id=ATTEMPT_ID))
     assert caught.value.stage == "parse_context"
@@ -215,7 +252,9 @@ def test_prefetch_error_result_never_exposes_bindings_or_calls_nutrition(monkeyp
 
 
 def test_cleanup_failure_does_not_replace_original_failure(monkeypatch, settings, sdk):
-    install_oauth_transport(monkeypatch, lambda request: httpx.Response(200, json={"access_token": "synthetic-token"}))
+    install_oauth_transport(
+        monkeypatch, lambda request: httpx.Response(200, json={"access_token": "synthetic-token"})
+    )
     sdk.fail_stage = "initialize"
     sdk.cleanup_failure = OSError("offline cleanup failure")
     with pytest.raises(McpSetupError) as caught:
@@ -227,7 +266,9 @@ def test_cleanup_failure_does_not_replace_original_failure(monkeypatch, settings
 
 
 def test_cancellation_is_propagated_after_cleanup(monkeypatch, settings, sdk):
-    install_oauth_transport(monkeypatch, lambda request: httpx.Response(200, json={"access_token": "synthetic-token"}))
+    install_oauth_transport(
+        monkeypatch, lambda request: httpx.Response(200, json={"access_token": "synthetic-token"})
+    )
     sdk.fail_stage = "initialize"
     sdk.failure = asyncio.CancelledError()
     with pytest.raises(asyncio.CancelledError) as caught:
@@ -237,18 +278,22 @@ def test_cancellation_is_propagated_after_cleanup(monkeypatch, settings, sdk):
 
 
 @pytest.mark.parametrize("status", [302, 400, 401, 503])
-def test_oauth_errors_keep_status_and_safe_server_notes_without_following_redirects(monkeypatch, settings, status):
+def test_oauth_errors_keep_status_and_safe_server_notes_without_following_redirects(
+    monkeypatch, settings, status
+):
     requests = []
 
     def handler(request):
         requests.append(request)
-        return httpx.Response(status, headers={"location": "https://other.example.test/token"}, json={
-            "error": "invalid_client", "error_description": "synthetic client denied",
-        })
+        return httpx.Response(
+            status,
+            headers={"location": "https://other.example.test/token"},
+            json={"error": "invalid_client", "error_description": "synthetic client denied"},
+        )
 
     install_oauth_transport(monkeypatch, handler)
     with pytest.raises(McpSetupError, match=f"HTTP {status}") as caught:
-        asyncio.run(mcp_client._access_token(settings))
+        asyncio.run(mcp_client._fetch_mcp_token(settings))
     assert caught.value.stage == "oauth"
     assert "oauth_error=invalid_client" in caught.value.__notes__
     assert "oauth_error_description=synthetic client denied" in caught.value.__notes__
@@ -268,14 +313,18 @@ def test_oauth_errors_keep_status_and_safe_server_notes_without_following_redire
 def test_oauth_rejects_invalid_json_or_missing_token(monkeypatch, settings, response, message):
     install_oauth_transport(monkeypatch, lambda request: response)
     with pytest.raises(McpSetupError, match=message) as caught:
-        asyncio.run(mcp_client._access_token(settings))
+        asyncio.run(mcp_client._fetch_mcp_token(settings))
     assert caught.value.stage == "oauth"
 
 
 def test_oauth_failure_log_preserves_cause_and_redacts_url(monkeypatch, settings):
     stream = io.StringIO()
-    configure_logging(DebugLevel.TRACE, sink=stream, level="DEBUG", file_path=None, color="never", force=True)
-    root_cause = httpx.ConnectError("offline connect https://issuer.example.test/token?token=never-log")
+    configure_logging(
+        DebugLevel.TRACE, sink=stream, level="DEBUG", file_path=None, color="never", force=True
+    )
+    root_cause = httpx.ConnectError(
+        "offline connect https://issuer.example.test/token?token=never-log"
+    )
 
     def handler(request):
         raise root_cause

@@ -1,4 +1,6 @@
-"""Structural ports allow isolated HTTP, worker and database tests."""
+"""Structural ports allow isolated HTTP, worker, and database tests."""
+
+from __future__ import annotations
 
 from typing import Any, Protocol
 from uuid import UUID
@@ -8,6 +10,10 @@ class MealRunner(Protocol):
     async def run(
         self, *, task_id: str, attempt_id: str, trace_id: str
     ) -> dict[str, object]: ...
+
+
+class ResultValidator(Protocol):
+    def __call__(self, payload: dict[str, object]) -> dict[str, object]: ...
 
 
 class TokenVerifier(Protocol):

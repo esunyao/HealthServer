@@ -5,12 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .levels import DebugLevel, parse_debug_level
-from .logging import configure_logging, log_event
-
-
-def configure_debug_logging(level: DebugLevel) -> None:
-    """Backward-compatible wrapper around the unified logging service."""
-    configure_logging(level)
+from .logging import log_event
 
 
 class DebugTracer:
@@ -20,12 +15,10 @@ class DebugTracer:
         *,
         trace_id: str = "",
         run_id: str = "",
-        logger: Any = None,
     ) -> None:
         self.level = parse_debug_level(level)
         self.trace_id = trace_id
         self.run_id = run_id
-        self._logger = logger
 
     @property
     def enabled(self) -> bool:

@@ -1,19 +1,37 @@
-"""Immutable values passed explicitly to runtime components."""
+"""Immutable configuration value objects passed explicitly to runtime components."""
+
+from __future__ import annotations
+
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-from uuid import UUID
-from ..observability.levels import DebugLevel
+
+from ..observability.levels import DebugLevel, LogFormat
 
 DEFAULT_MODEL = "deepseek-chat"
-DEFAULT_MCP_SCOPES = "healthmind.tool.nutrimemo.capture-context.read healthmind.tool.orion.nutrition-context.read"
+DEFAULT_MCP_SCOPES = (
+    "healthmind.tool.nutrimemo.capture-context.read "
+    "healthmind.tool.orion.nutrition-context.read"
+)
 MAX_MEAL_IMAGES = 10
 MAX_MEAL_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_MEAL_TOTAL_IMAGE_BYTES = 100 * 1024 * 1024
-MAX_EVIDENCE_BYTES = 1024 * 1024
 
 
 class SettingsValue(BaseModel):
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
+
+
+class LoggingSettings(SettingsValue):
+    level: str = "INFO"
+    format: LogFormat = LogFormat.TEXT
+    color: str = "auto"
+    file: str | None = None
+    debug_level: DebugLevel = DebugLevel.OFF
+
+
+class MigrationSettings(SettingsValue):
+    database_url: str = Field(repr=False)
 
 
 class ModelSettings(SettingsValue):
@@ -27,11 +45,10 @@ class MealSettings(ModelSettings):
     token_url: str
     oauth_client_id: str
     oauth_client_secret: str = Field(repr=False)
-    mcp_scopes: str
+    mcp_scopes: str = DEFAULT_MCP_SCOPES
     max_images: int = MAX_MEAL_IMAGES
     max_image_bytes: int = MAX_MEAL_IMAGE_BYTES
     max_total_image_bytes: int = MAX_MEAL_TOTAL_IMAGE_BYTES
-    max_evidence_bytes: int = MAX_EVIDENCE_BYTES
     media_allowed_hosts: frozenset[str] = Field(default_factory=frozenset)
     debug_level: DebugLevel = DebugLevel.OFF
 
@@ -54,3 +71,12 @@ class RuntimeSettings(SettingsValue):
     result_retention_hours: int = 24
     row_retention_days: int = 180
     debug_level: DebugLevel = DebugLevel.OFF
+
+
+class SmokeSettings(SettingsValue):
+    base_url: str
+    token_url: str
+    client_id: str
+    client_secret: str = Field(repr=False)
+    scope: str
+    timeout_seconds: int = 660

@@ -128,3 +128,15 @@ def parse_meal_result(text: str) -> MealAnalysis | NeedsReview:
 
 def result_dict(result: MealAnalysis | NeedsReview) -> dict[str, object]:
     return result.model_dump(mode="json")
+
+
+def validate_meal_result(payload: dict[str, object]) -> dict[str, object]:
+    """Validate and normalize a Python meal result dict against the strict contract."""
+    serialized = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return result_dict(parse_meal_result(serialized))

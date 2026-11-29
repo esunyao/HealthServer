@@ -8,11 +8,15 @@ import pytest
 
 from nutriathena_agent.execution.ports import RunRepository
 from nutriathena_agent.execution.types import ConflictError
-from nutriathena_agent.storage import ConflictError as StorageConflictError, Repository
-from nutriathena_agent.storage.postgres import ConflictError as PostgresConflictError
+from nutriathena_agent.storage import (
+    ConflictError as StorageConflictError,
+    PostgresRunRepository,
+    Repository,
+)
 
 
 def test_repository_keeps_all_execution_port_call_signatures():
+    assert Repository is PostgresRunRepository
     for name, method in RunRepository.__dict__.items():
         if name.startswith("_") or not callable(method):
             continue
@@ -31,7 +35,7 @@ def test_thread_identity_conflict_uses_shared_execution_error_before_database_ac
     pool = MagicMock()
     repository = Repository("unused", pool=pool)
 
-    assert StorageConflictError is PostgresConflictError is ConflictError
+    assert StorageConflictError is ConflictError
     with pytest.raises(ConflictError, match="thread_id must equal attempt_id"):
         repository.create_thread(uuid4(), uuid4(), uuid4())
     pool.connection.assert_not_called()
@@ -56,3 +60,22 @@ def test_pool_lifecycle_and_readiness_use_the_injected_pool():
 
     pool.open.assert_called_once_with(wait=True)
     pool.close.assert_called_once_with()
+
+
+def test_repository_strips_char64_padding_at_storage_boundary():
+    pool = MagicMock()
+    cursor = pool.connection.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = {
+        "run_id": uuid4(),
+        "request_sha256": "a" * 64 + "   ",
+        "agent_artifact_sha256": "b" * 64 + " ",
+        "requested_artifact_sha256": "b" * 64 + " ",
+        "result_sha256": None,
+    }
+    repository = Repository("unused", pool=pool)
+
+    row = repository.get_run(uuid4())
+    assert row is not None
+    assert row["request_sha256"] == "a" * 64
+    assert row["agent_artifact_sha256"] == "b" * 64
+    assert row["requested_artifact_sha256"] == "b" * 64

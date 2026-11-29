@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-import io
 import os
 from types import SimpleNamespace
 
@@ -31,7 +30,6 @@ _RUNTIME_ENV = {
     "NUTRIATHENA_ASSISTANT_ID": "nutriathena-meal-test",
 }
 
-
 _MEAL_ENV = {
     "NUTRIATHENA_MEAL_MODEL_ID": "vision-test",
     "NUTRIATHENA_MODEL_API_KEY": "test-key",
@@ -51,7 +49,6 @@ def test_runtime_settings_reads_debug_level(monkeypatch):
     assert load_runtime_settings().debug_level is DebugLevel.FULL
 
 
-
 def test_meal_settings_default_and_override_debug_level(monkeypatch):
     for name, value in _MEAL_ENV.items():
         monkeypatch.setenv(name, value)
@@ -60,7 +57,6 @@ def test_meal_settings_default_and_override_debug_level(monkeypatch):
 
     monkeypatch.setenv("NUTRIATHENA_DEBUG", "trace")
     assert load_meal_settings().debug_level is DebugLevel.TRACE
-
 
 
 def _fake_meal(monkeypatch):
@@ -74,48 +70,45 @@ def _fake_meal(monkeypatch):
     return captured
 
 
-
-def test_meal_cli_debug_full_sets_environment(monkeypatch, cli):
+def test_meal_cli_debug_full_passes_override_without_mutating_environment(monkeypatch, cli):
     monkeypatch.delenv("NUTRIATHENA_DEBUG", raising=False)
-    _fake_meal(monkeypatch)
+    captured = _fake_meal(monkeypatch)
 
     code = cli.main(["meal", "--debug", "full", "--task-id", _TASK_ID, "--attempt-id", _ATTEMPT_ID])
 
     assert code == 0
-    assert os.environ["NUTRIATHENA_DEBUG"] == "full"
+    assert captured["debug_override"] == "full"
+    assert "NUTRIATHENA_DEBUG" not in os.environ
 
 
-
-def test_meal_cli_debug_off_overrides_environment(monkeypatch, cli):
+def test_meal_cli_debug_off_passes_override_without_mutating_environment(monkeypatch, cli):
     monkeypatch.setenv("NUTRIATHENA_DEBUG", "trace")
-    _fake_meal(monkeypatch)
+    captured = _fake_meal(monkeypatch)
 
     code = cli.main(["meal", "--debug", "off", "--task-id", _TASK_ID, "--attempt-id", _ATTEMPT_ID])
 
     assert code == 0
-    assert os.environ["NUTRIATHENA_DEBUG"] == "off"
+    assert captured["debug_override"] == "off"
+    assert os.environ["NUTRIATHENA_DEBUG"] == "trace"
 
 
-
-def test_meal_cli_without_debug_keeps_environment(monkeypatch, cli):
+def test_meal_cli_without_debug_passes_none_override(monkeypatch, cli):
     monkeypatch.setenv("NUTRIATHENA_DEBUG", "trace")
-    _fake_meal(monkeypatch)
+    captured = _fake_meal(monkeypatch)
 
     code = cli.main(["meal", "--task-id", _TASK_ID, "--attempt-id", _ATTEMPT_ID])
 
     assert code == 0
+    assert captured["debug_override"] is None
     assert os.environ["NUTRIATHENA_DEBUG"] == "trace"
 
 
-
-def test_serve_cli_debug_argument_is_applied_from_parser(monkeypatch, cli):
+def test_serve_cli_debug_argument_parses_trace_without_mutating_environment(monkeypatch, cli):
     monkeypatch.delenv("NUTRIATHENA_DEBUG", raising=False)
     args = cli.build_parser().parse_args(["serve", "--debug", "trace"])
 
-    cli._apply_debug_argument(SimpleNamespace(**vars(args)))
-
-    assert os.environ["NUTRIATHENA_DEBUG"] == "trace"
-
+    assert args.debug == "trace"
+    assert "NUTRIATHENA_DEBUG" not in os.environ
 
 
 def test_oauth_failure_logs_full_cause_chain_without_url(monkeypatch):
@@ -138,7 +131,7 @@ def test_oauth_failure_logs_full_cause_chain_without_url(monkeypatch):
 
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
-        "nutriathena_agent.integrations.mcp.client.httpx.AsyncClient",
+        "nutriathena_agent.integrations.auth.httpx.AsyncClient",
         lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
     )
 
@@ -164,4 +157,3 @@ def test_oauth_failure_logs_full_cause_chain_without_url(monkeypatch):
     assert "https://issuer.test" not in output
     assert "issuer.test/token" not in output
     assert "never-log" not in output
-

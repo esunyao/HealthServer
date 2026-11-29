@@ -1,14 +1,9 @@
 from __future__ import annotations
 
-import asyncio
 import io
-from uuid import uuid4
-
-from langchain_core.messages import AIMessage, HumanMessage
-from langchain_core.outputs import ChatGeneration, LLMResult
 
 from nutriathena_agent.observability import (
-    DebugLevel, LogFormat, DebugTraceCallback, DebugTracer, configure_logging,
+    DebugLevel, LogFormat, DebugTracer, configure_logging,
 )
 
 
@@ -47,7 +42,7 @@ def test_configure_logging_is_idempotent():
 
 def test_trace_level_never_emits_model_content():
     stream = _capture(DebugLevel.TRACE)
-    tracer = DebugTracer(DebugLevel.TRACE, trace_id="trace-test", logger=None)
+    tracer = DebugTracer(DebugLevel.TRACE, trace_id="trace-test")
 
     tracer.event("llm.started", model="test-model", messages=1)
     tracer.content("llm.input[0]", "secret meal note")

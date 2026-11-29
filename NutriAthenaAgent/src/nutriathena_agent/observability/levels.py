@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
+from typing import Protocol
 
 DEBUG_ENV = "NUTRIATHENA_DEBUG"
 LOG_FORMAT_ENV = "NUTRIATHENA_LOG_FORMAT"
@@ -29,6 +30,25 @@ class DebugLevel(str, Enum):
 class LogFormat(str, Enum):
     TEXT = "text"
     JSON = "json"
+
+
+class LoggingConfig(Protocol):
+    """Structural logging config contract so observability never imports config."""
+
+    @property
+    def level(self) -> str: ...
+
+    @property
+    def format(self) -> LogFormat: ...
+
+    @property
+    def color(self) -> str: ...
+
+    @property
+    def file(self) -> str | None: ...
+
+    @property
+    def debug_level(self) -> DebugLevel: ...
 
 
 def parse_debug_level(value: str | DebugLevel | None) -> DebugLevel:

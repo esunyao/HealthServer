@@ -7,11 +7,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from nutriathena_agent.api import create_app
 from nutriathena_agent.execution.types import ConflictError
+from nutriathena_agent.integrations.auth import AuthenticationError
 from nutriathena_agent.observability import DebugLevel, LogFormat, configure_logging
 from nutriathena_agent.api.schemas import RunCreateRequest, RunResponse, ThreadCreateRequest, ThreadResponse
 from nutriathena_agent.config import RuntimeSettings
@@ -58,7 +58,7 @@ def _settings() -> RuntimeSettings:
 class FakeTokenVerifier:
     async def verify(self, token: str):
         if token != "signed-test-token":
-            raise HTTPException(status_code=401, detail="Invalid service access token")
+            raise AuthenticationError("Invalid service access token")
         return {"sub": "healthmind"}
 
 
@@ -264,11 +264,11 @@ def test_api_passes_its_computed_artifact_digest_to_worker(monkeypatch):
     observed = {}
 
     class WorkerStub:
-        def __init__(self, repository, settings, *, artifact_sha256, runner):
+        def __init__(self, repository, settings, *, artifact_sha256, runner, result_validator=None):
             observed["artifact_sha256"] = artifact_sha256
 
-    monkeypatch.setattr("nutriathena_agent.runtime.bootstrap.compute_artifact_sha256", lambda: ARTIFACT_SHA)
-    monkeypatch.setattr("nutriathena_agent.runtime.bootstrap.DurableWorker", WorkerStub)
+    monkeypatch.setattr("nutriathena_agent.runtime.manager.compute_artifact_sha256", lambda: ARTIFACT_SHA)
+    monkeypatch.setattr("nutriathena_agent.runtime.manager.DurableWorker", WorkerStub)
 
     app = create_app(
         settings=_settings(),
@@ -277,7 +277,8 @@ def test_api_passes_its_computed_artifact_digest_to_worker(monkeypatch):
         start_worker=True,
     )
 
-    assert app.state.artifact_sha256 == ARTIFACT_SHA
+    assert app.state.runtime.identity.artifact_sha256 == ARTIFACT_SHA
+    assert not hasattr(app.state, "health_failure_logged")
     assert observed["artifact_sha256"] == ARTIFACT_SHA
 
 
