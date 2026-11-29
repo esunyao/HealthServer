@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from typing import Any
 
@@ -15,19 +16,44 @@ ENTRY_KEY = "_nutriathena_entry"
 RENDER_KEY = "_nutriathena_render"
 _REF = "extra[" + RENDER_KEY + "]"
 _MAX_EVENT_CHARS = 256 * 1024
+_PACKAGE_PREFIX = "nutriathena_agent."
+_LOCATION_WIDTH = 26
+_EVENT_WIDTH = 24
+_RAIL_INDENT = " " * 13
+
+_BARE_TOKEN_PATTERN = re.compile(r'^[^\s"\'=\[\]{}|]+$')
+
 _CONTEXT_LABELS = (
     ("trace_id", "trace"),
     ("run_id", "run"),
     ("task_id", "task"),
     ("attempt_id", "attempt"),
 )
+_LEVEL_BADGES = {
+    "TRACE": "TRACE",
+    "DEBUG": "DEBUG",
+    "INFO": "INFO ",
+    "SUCCESS": "OK   ",
+    "WARNING": "WARN ",
+    "ERROR": "ERROR",
+    "CRITICAL": "CRIT ",
+}
 _LEVEL_TAGS = {
     "TRACE": "<dim><white>",
     "DEBUG": "<cyan>",
-    "INFO": "<green>",
+    "INFO": "<bold><green>",
     "SUCCESS": "<bold><green>",
-    "WARNING": "<yellow>",
-    "ERROR": "<red>",
+    "WARNING": "<bold><yellow>",
+    "ERROR": "<bold><red>",
+    "CRITICAL": "<bold><red>",
+}
+_EVENT_TAGS = {
+    "TRACE": "<dim>",
+    "DEBUG": "<bold><cyan>",
+    "INFO": "<bold>",
+    "SUCCESS": "<bold><green>",
+    "WARNING": "<bold><yellow>",
+    "ERROR": "<bold><red>",
     "CRITICAL": "<bold><red>",
 }
 
@@ -54,6 +80,58 @@ def resolve_color(value: Any, sink: Any) -> bool:
         if "jetbrains" in os.environ.get("TERMINAL_EMULATOR", "").lower():
             return True
     return False
+
+
+def _format_location(name: str, line: int) -> str:
+    short = (
+        name.removeprefix(_PACKAGE_PREFIX)
+        if name.startswith(_PACKAGE_PREFIX)
+        else name
+    )
+    return f"{short}:{line}"
+
+
+def _format_logfmt_value(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return json.dumps(value)
+    if isinstance(value, str):
+        if (
+            value
+            and _BARE_TOKEN_PATTERN.fullmatch(value)
+            and not any(ord(char) < 32 for char in value)
+        ):
+            return value
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, (list, dict)):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+    return _format_logfmt_value(str(value))
+
+
+def _value_tags(key: str, value: Any) -> str:
+    if key == "status_code" and isinstance(value, int):
+        if value >= 500:
+            return "<red>"
+        if value >= 400:
+            return "<yellow>"
+        if 200 <= value < 400:
+            return "<green>"
+    if key in {"status", "result_status"} and isinstance(value, str):
+        lowered = value.lower()
+        if lowered in {"error", "failed"}:
+            return "<red>"
+        if lowered in {"needs_review", "interrupted", "still_running"}:
+            return "<yellow>"
+        if lowered in {"success", "ok", "analysis"}:
+            return "<green>"
+    if key == "duration_ms" and isinstance(value, (int, float)):
+        return "<yellow>" if value >= 1000 else "<cyan>"
+    if key in {"error_type", "error_code", "error_chain"}:
+        return "<red>"
+    return ""
 
 
 class RecordFormatter:
@@ -151,6 +229,7 @@ class RecordFormatter:
     def _text_template(self, record: dict[str, Any], snapshot: dict[str, Any]) -> str:
         # Only trusted tags and placeholders enter the template. User text (including
         # braces/Loguru tags) always remains a record value.
+        level = snapshot["level"]
         event = snapshot["event"]
         fields = dict(snapshot["fields"])
         body: list[str] | None = None
@@ -159,6 +238,16 @@ class RecordFormatter:
             text = str(fields.pop("text", ""))
             fields.update(label=label, chars=len(text))
             body = text.splitlines() or [""]
+
+        context_items = [
+            (label, fields.pop(key))
+            for key, label in _CONTEXT_LABELS
+            if key in fields
+        ]
+        has_message = bool(snapshot["message"] and body is None)
+        has_fields = bool(fields)
+        has_context = bool(context_items)
+
         segments: list[str] = []
         remaining = _MAX_EVENT_CHARS
         exhausted = False
@@ -175,47 +264,74 @@ class RecordFormatter:
             segments.append(text)
             return tags + f"{{{_REF}[segments][{index}]}}" + ("</>" * tags.count("<"))
 
-        def field(label: str, value: Any) -> str:
-            return (
-                fragment(label, "<dim>")
-                + fragment("=")
-                + fragment(json.dumps(value, ensure_ascii=False, default=str))
+        badge = _LEVEL_BADGES.get(level, f"{level[:5]:<5}")
+        location = _format_location(record["name"], record["line"])
+
+        template = (
+            fragment(record["time"].strftime("%H:%M:%S.%f")[:-3], "<dim>")
+            + fragment(" ")
+            + fragment(badge, _LEVEL_TAGS.get(level, ""))
+            + fragment(" ")
+            + fragment(f"{location:<{_LOCATION_WIDTH}}", "<dim><cyan>")
+        )
+
+        if event is not None:
+            event_text = (
+                f"{event:<{_EVENT_WIDTH}}"
+                if (has_message or has_fields or has_context)
+                else event
+            )
+            template += fragment("  ") + fragment(
+                event_text, _EVENT_TAGS.get(level, "<bold>")
             )
 
-        template = fragment(
-            record["time"].strftime("%Y-%m-%d %H:%M:%S.%f")[:-3], "<dim>"
-        )
-        template += fragment(" | ") + fragment(
-            f"{snapshot['level']:<8}", _LEVEL_TAGS.get(snapshot["level"], "")
-        )
-        template += fragment(" | ") + fragment(
-            f"{record['name']}:{record['function']}:{record['line']}", "<cyan>"
-        )
-        context_started = False
+        if has_message:
+            template += fragment("  ") + fragment(snapshot["message"])
 
-        for key, label in _CONTEXT_LABELS:
-            if key in fields:
-                template += fragment(" " if context_started else " | ") + field(
-                    label, fields.pop(key)
+        if has_fields:
+            template += fragment("  ")
+            for index, (key, value) in enumerate(fields.items()):
+                if exhausted:
+                    break
+                if index > 0:
+                    template += fragment(" ")
+                key_text = str(key)
+                template += fragment(f"{key_text}=", "<dim>") + fragment(
+                    _format_logfmt_value(value), _value_tags(key_text, value)
                 )
-                context_started = True
-        if event is not None:
-            template += fragment(" | ") + fragment(f"event={event}", "<bold><blue>")
-        for key, value in fields.items():
-            if exhausted:
-                break
-            template += fragment(" | ") + field(str(key), value)
-        if snapshot["message"] and body is None:
-            template += fragment(" " + snapshot["message"])
+
+        if has_context and not exhausted:
+            template += fragment("  ")
+            template += fragment("[", "<dim>")
+            for index, (label, value) in enumerate(context_items):
+                if exhausted:
+                    break
+                if index > 0:
+                    template += fragment(" ", "<dim>")
+                template += fragment(
+                    f"{label}={_format_logfmt_value(value)}", "<dim>"
+                )
+            template += fragment("]", "<dim>")
+
         if body is not None:
             for line in body:
                 if exhausted:
                     break
                 template += (
-                    fragment("\n") + fragment("|", "<dim>") + fragment(" " + line)
+                    fragment("\n" + _RAIL_INDENT)
+                    + fragment("│", "<dim>")
+                    + (fragment(" " + line) if line else "")
                 )
         elif snapshot["exception"]:
-            template += fragment("\n" + snapshot["exception"])
+            for line in snapshot["exception"].rstrip("\n").splitlines():
+                if exhausted:
+                    break
+                template += (
+                    fragment("\n" + _RAIL_INDENT)
+                    + fragment("│", "<dim>")
+                    + (fragment(" " + line) if line else "")
+                )
+
         snapshot["segments"] = segments
         return template + "\n"
 

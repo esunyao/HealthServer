@@ -257,7 +257,7 @@ def test_failed_tool_log_preserves_stage_and_cause_chain_and_removes_signed_urls
     with pytest.raises(McpSetupError):
         asyncio.run(toolset.tools[1].ainvoke({}))
     output = stream.getvalue()
-    assert 'mcp_stage="tool:nutrition_context"' in output
+    assert "mcp_stage=tool:nutrition_context" in output
     assert "RuntimeError" in output
     assert "OSError" in output
     assert "direct cause" in output

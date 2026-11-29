@@ -91,7 +91,7 @@ docker run --rm --network none --entrypoint python nutriathena-agent:local \
 
 ## 日志与调试模式
 
-日志由 `LoggingManager` 经 Loguru 统一渲染输出至 `stderr`；配置 `NUTRIATHENA_LOG_FILE` 时额外写入轮转文件（10 MB 轮转、保留 7 天，始终无 ANSI 转义）。`NUTRIATHENA_LOG_FORMAT=json` 输出单行扁平 JSON；文本模式 `NUTRIATHENA_LOG_COLOR=auto` 自动识别 TTY / JetBrains 控制台并尊重 `NO_COLOR` / `FORCE_COLOR`。
+日志由 `LoggingManager` 经 Loguru 统一渲染输出至 `stderr`；配置 `NUTRIATHENA_LOG_FILE` 时额外写入轮转文件（10 MB 轮转、保留 7 天，始终无 ANSI 转义）。文本模式采用紧凑结构化单行格式（`HH:MM:SS.mmm 级别 模块:行号  事件  [消息]  key=value  [trace=...]`，多行内容与异常链以缩进 `│` 导轨对齐），`NUTRIATHENA_LOG_COLOR=auto` 自动识别 TTY / JetBrains 控制台并按级别、HTTP 状态与耗时语义着色，同时尊重 `NO_COLOR` / `FORCE_COLOR`；`NUTRIATHENA_LOG_FORMAT=json` 输出单行扁平 JSON（含完整 ISO-8601 时间戳）。
 
 | 调试级别 | 输出范围 |
 |---|---|

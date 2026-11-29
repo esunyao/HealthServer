@@ -10,16 +10,21 @@ from loguru import logger
 from pydantic import BaseModel, ValidationError
 
 from nutriathena_agent.observability import (
-    DebugLevel, LogFormat, configure_logging, log_context, log_event, log_exception,
+    DebugLevel,
+    LogFormat,
+    configure_logging,
+    log_context,
+    log_event,
+    log_exception,
 )
 
-_ANSI_RE = re.compile(r"\[[0-9;?]*[ -/]*[@-~]")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_TIME_PREFIX_RE = re.compile(r"^\d{2}:\d{2}:\d{2}\.\d{3} ")
 
 
 class _TtyStringIO(io.StringIO):
     def isatty(self) -> bool:
         return True
-
 
 
 def _capture(
@@ -41,19 +46,45 @@ def _capture(
     return stream
 
 
-
-def test_text_event_contains_context_and_fields():
+def test_text_event_uses_compact_layout_event_first_and_trailing_context():
     stream = _capture()
     with log_context(trace_id="trace-1", run_id="run-1"):
-        log_event("meal.started", model="test-model", attempt_id="attempt-1")
+        log_event(
+            "meal.started",
+            model="test-model",
+            note="with spaces",
+            empty="",
+            attempt_id="attempt-1",
+        )
 
-    output = stream.getvalue()
-    assert "event=meal.started" in output
-    assert 'trace="trace-1"' in output
-    assert 'run="run-1"' in output
-    assert 'attempt="attempt-1"' in output
-    assert 'model="test-model"' in output
+    line = stream.getvalue().rstrip("\n")
+    assert _TIME_PREFIX_RE.match(line)
+    assert " INFO  " in line
+    assert " | " not in line
+    assert "event=" not in line
+    assert "meal.started" in line
+    assert "model=test-model" in line
+    assert 'note="with spaces"' in line
+    assert 'empty=""' in line
+    assert "[trace=trace-1 run=run-1 attempt=attempt-1]" in line
+    assert line.index("meal.started") < line.index("model=test-model") < line.index("[trace=trace-1")
 
+
+def test_text_event_strips_package_prefix_and_places_message_before_fields():
+    stream = _capture()
+    log_event(
+        "meal.failed",
+        level="WARNING",
+        message="OAuth token endpoint could not be reached",
+        stage="oauth",
+    )
+
+    line = stream.getvalue().rstrip("\n")
+    assert " WARN  " in line
+    assert "meal.failed" in line
+    assert "OAuth token endpoint could not be reached" in line
+    assert "stage=oauth" in line
+    assert line.index("meal.failed") < line.index("OAuth token endpoint") < line.index("stage=oauth")
 
 
 def test_json_event_is_flat_and_parseable():
@@ -68,11 +99,10 @@ def test_json_event_is_flat_and_parseable():
     assert payload["trace_id"] == "trace-1"
     assert payload["model"] == "test-model"
     assert payload["count"] == 2
-    assert "timestamp" in payload
+    assert "T" in payload["timestamp"]
 
 
-
-def test_exception_log_includes_chained_cause_and_redacts_credentials():
+def test_exception_log_includes_chained_cause_on_rail_and_redacts_credentials():
     stream = _capture()
 
     try:
@@ -84,12 +114,17 @@ def test_exception_log_includes_chained_cause_and_redacts_credentials():
         log_exception("test.failed", outer)
 
     output = stream.getvalue()
-    assert "RuntimeError" in output
+    lines = output.splitlines()
+    assert " ERROR " in lines[0]
+    assert "test.failed" in lines[0]
+    assert "outer failure" in lines[0]
+    assert "error_type=RuntimeError" in lines[0]
+    assert 'error_chain="RuntimeError <- ConnectionError"' in lines[0]
+    assert any(line.startswith(" " * 13 + "│ ") for line in lines[1:])
     assert "ConnectionError" in output
     assert "direct cause" in output
     assert "issuer.test" not in output
     assert "never-log" not in output
-
 
 
 def test_validation_error_is_summarized_outside_full_mode():
@@ -110,7 +145,6 @@ def test_validation_error_is_summarized_outside_full_mode():
     assert "input_value" not in output
 
 
-
 def test_validation_error_keeps_input_in_full_mode():
     class Payload(BaseModel):
         notes: str
@@ -124,7 +158,6 @@ def test_validation_error_keeps_input_in_full_mode():
     output = stream.getvalue()
     assert "ValidationError" in output
     assert "input_value" in output
-
 
 
 def test_intercept_handler_routes_uvicorn_and_suppresses_third_party_debug():
@@ -145,9 +178,8 @@ def test_intercept_handler_routes_uvicorn_and_suppresses_third_party_debug():
 
     output = stream.getvalue()
     assert "hello from uvicorn" in output
-    assert "uvicorn.error" in output
+    assert "uvicorn.error:" in output
     assert "secret third-party debug" not in output
-
 
 
 def test_file_sink_writes_rendered_events(tmp_path):
@@ -166,21 +198,31 @@ def test_file_sink_writes_rendered_events(tmp_path):
     log_event("file.test", value=1)
     logger.complete()
 
-    assert "event=file.test" in log_path.read_text(encoding="utf-8")
+    text = log_path.read_text(encoding="utf-8")
+    assert "file.test" in text
+    assert "value=1" in text
 
 
-
-def test_color_always_renders_level_and_prefix_ansi():
+def test_color_always_renders_semantic_ansi_and_clean_plain_text():
     stream = _capture(color="always")
-    log_event("meal.started", model="test-model")
+    log_event(
+        "http.request.finished",
+        method="POST",
+        status_code=200,
+        duration_ms=1500,
+        model="test-model",
+    )
 
     output = stream.getvalue()
-    assert "\x1b[32m" in output
+    assert "\x1b[32m" in output  # INFO / 200 green
+    assert "\x1b[33m" in output  # slow duration_ms >= 1000 yellow
     assert "\x1b[0m" in output
     plain = _ANSI_RE.sub("", output)
-    assert "event=meal.started" in plain
-    assert 'model="test-model"' in plain
-
+    assert "http.request.finished" in plain
+    assert "method=POST" in plain
+    assert "status_code=200" in plain
+    assert "duration_ms=1500" in plain
+    assert "model=test-model" in plain
 
 
 def test_color_never_has_no_ansi():
@@ -190,7 +232,6 @@ def test_color_never_has_no_ansi():
     assert "\x1b[" not in stream.getvalue()
 
 
-
 def test_color_auto_does_not_color_stringio(monkeypatch):
     monkeypatch.delenv("FORCE_COLOR", raising=False)
     monkeypatch.delenv("NO_COLOR", raising=False)
@@ -198,7 +239,6 @@ def test_color_auto_does_not_color_stringio(monkeypatch):
     log_event("meal.started")
 
     assert "\x1b[" not in stream.getvalue()
-
 
 
 def test_color_auto_respects_no_color_and_force_color(monkeypatch):
@@ -247,7 +287,6 @@ def test_color_auto_respects_no_color_and_force_color(monkeypatch):
     assert "\x1b[" in forced_stream.getvalue()
 
 
-
 def test_color_rejects_unknown_value(monkeypatch):
     monkeypatch.setenv("NUTRIATHENA_LOG_COLOR", "rainbow")
     with pytest.raises(RuntimeError, match="NUTRIATHENA_LOG_COLOR"):
@@ -259,7 +298,6 @@ def test_color_rejects_unknown_value(monkeypatch):
             file_path=None,
             force=True,
         )
-
 
 
 def test_file_sink_stays_plain_when_console_is_colored(tmp_path):
@@ -281,8 +319,8 @@ def test_file_sink_stays_plain_when_console_is_colored(tmp_path):
     assert "\x1b[" in stream.getvalue()
     file_text = log_path.read_text(encoding="utf-8")
     assert "\x1b[" not in file_text
-    assert "event=file.test" in file_text
-
+    assert "file.test" in file_text
+    assert "value=1" in file_text
 
 
 def test_user_content_ansi_is_stripped():
@@ -292,7 +330,6 @@ def test_user_content_ansi_is_stripped():
     output = stream.getvalue()
     assert "\x1b[" not in output
     assert "hello red <red>tag</red>" in output
-
 
 
 def test_json_is_plain_even_with_color_always():
@@ -328,10 +365,25 @@ def test_oversized_text_event_is_bounded():
 
 def test_user_braces_and_loguru_tags_are_never_templates():
     stream = _capture(color="always")
-    log_event("literal.{event}<red>", value="{extra[token]} <red>literal</red>", message="{message} <green>hello</green>")
+    log_event(
+        "literal.{event}<red>",
+        value="{extra[token]} <red>literal</red>",
+        message="{message} <green>hello</green>",
+    )
 
     plain = _ANSI_RE.sub("", stream.getvalue())
-    assert "event=literal.{event}<red>" in plain
-    assert "{extra[token]} <red>literal</red>" in plain
+    assert "literal.{event}<red>" in plain
+    assert 'value="{extra[token]} <red>literal</red>"' in plain
     assert "{message} <green>hello</green>" in plain
 
+
+def test_content_block_uses_indented_rail():
+    stream = _capture(DebugLevel.FULL)
+    log_event("content", level="DEBUG", label="meal.result", text="line-1\nline-2")
+
+    header, first_body, second_body = stream.getvalue().splitlines()[-3:]
+    assert "content" in header
+    assert "label=meal.result" in header
+    assert "chars=13" in header
+    assert first_body == " " * 13 + "│ line-1"
+    assert second_body == " " * 13 + "│ line-2"

@@ -268,13 +268,13 @@ def test_worker_run_failure_logs_cause_chain_and_context():
     asyncio.run(worker._execute({**row, "lease_owner": worker.owner}))
 
     output = stream.getvalue()
-    assert "event=worker.run.failed" in output
+    assert "worker.run.failed" in output
     assert "McpSetupError" in output
     assert "ConnectionError" in output
     assert "direct cause" in output
-    assert f'run="{row["run_id"]}"' in output
-    assert f'task="{row["task_id"]}"' in output
-    assert f'attempt="{row["attempt_id"]}"' in output
+    assert f"run={row['run_id']}" in output
+    assert f"task={row['task_id']}" in output
+    assert f"attempt={row['attempt_id']}" in output
     assert "issuer.test" not in output
     assert "never-log" not in output
     assert repository.finished_terminal[0][-1]["error_code"] == "AGENT_RUN_FAILED"

@@ -36,7 +36,7 @@ def test_configure_logging_is_idempotent():
     tracer = DebugTracer(DebugLevel.TRACE, trace_id="trace-test")
     tracer.event("llm.started", model="test-model")
 
-    assert stream.getvalue().count("event=llm.started") == 1
+    assert stream.getvalue().count("llm.started") == 1
 
 
 
@@ -48,10 +48,10 @@ def test_trace_level_never_emits_model_content():
     tracer.content("llm.input[0]", "secret meal note")
 
     output = stream.getvalue()
-    assert "event=llm.started" in output
-    assert 'model="test-model"' in output
+    assert "llm.started" in output
+    assert "model=test-model" in output
     assert "secret meal note" not in output
-    assert "event=content" not in output
+    assert "label=llm.input[0]" not in output
 
 
 

@@ -153,7 +153,7 @@ def test_oauth_failure_logs_full_cause_chain_without_url(monkeypatch):
     assert "McpSetupError" in output
     assert "ConnectError" in output
     assert "direct cause" in output
-    assert 'stage="oauth"' in output
+    assert "stage=oauth" in output
     assert "https://issuer.test" not in output
     assert "issuer.test/token" not in output
     assert "never-log" not in output
