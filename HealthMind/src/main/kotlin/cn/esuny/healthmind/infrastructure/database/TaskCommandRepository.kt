@@ -562,7 +562,7 @@ class TaskCommandRepository(
                 (task_id, task_type_id, workflow_release_id, request_event_id, requester_service, subject_id,
                  aggregate_type, aggregate_id, idempotency_key, trace_id, input_schema_version, input_digest,
                  context_manifest, retention_until, status, completed_at, failure_code, failure_message)
-            SELECT :taskId, task_type_id, workflow_release_id, :requestEventId, :requester, :subjectId,
+            SELECT :taskId, task_type_id, release_id, :requestEventId, :requester, :subjectId,
                    :aggregateType, :aggregateId, :idempotencyKey, :traceId, input_schema_version, :digest,
                    CAST(:manifest AS jsonb), :retentionUntil, 'failed', NOW(), :code, :message
               FROM healthmind.workflow_releases

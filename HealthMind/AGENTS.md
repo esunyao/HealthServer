@@ -46,6 +46,7 @@
 ## 任务 → 读什么
 
 餐前照缺失的永久失败映射见 `TaskExecutionService`；失败事件信封由 `MealTaskAdapter` 生成。
+输入契约被拒绝时的事务回写见 `TaskCommandRepository`；数据库回归见 `HealthMindV6IntegrityIntegrationTest`。
 
 | 你要做的事 | 先读 |
 |---|---|

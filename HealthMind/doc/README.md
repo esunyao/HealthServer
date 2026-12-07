@@ -36,7 +36,7 @@ HealthMind 不拥有用户健康记录、餐食记录、图片、Prompt、知识
 - 接收事件时固定当时的 production Workflow Release；运行中和重试任务不切换到新版本。
 - Release 登记与提升脚本分别位于 `src/main/resources/db/manual/register_agent_release.sql` 和 `promote_workflow_release.sql`。登记时会把活动工具定义的请求/响应 schema 版本、JSON 与摘要复制到 release 工具绑定，供 V6 及运行时固定使用。部署 key 对应不可变的运行端制品，不应指向新构建。V6 固化 release、task、attempt、result 的复合 provenance；attempt lease 与 outbox claim 都以递增版本 fencing。
 - 结构化结果和集成记录默认保留 30 天，任务与工具审计默认保留 180 天。
-- `needs_review` 是独立业务终态；技术异常、输入/输出契约错误和传输耗尽才使用 failed。可解析但违反 input schema 的 capture-ready 会生成最小失败 task/outbox，无法解析的信封进入 DLT。
+- `needs_review` 是独立业务终态；技术异常、输入/输出契约错误和传输耗尽使用 failed。可解析但违反 input schema 的 capture-ready 会关联本次选定的 Release，并在同一事务生成失败任务和失败事件；无法解析的信封进入 DLT。
 - 不可恢复 capture-ready 契约错误立即进入 DLT；数据库等普通异常先按 Spring Kafka 错误处理器有限重试。
 
 ## 代码位置

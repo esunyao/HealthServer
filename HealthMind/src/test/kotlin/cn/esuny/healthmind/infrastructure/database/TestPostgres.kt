@@ -70,10 +70,15 @@ internal object TestPostgres {
         command.addAll(listOf(
             "-d", uri.path.removePrefix("/"),
             "-U", System.getenv("HEALTHMIND_TEST_JDBC_USER")?.takeIf(String::isNotBlank) ?: "postgres",
-            "-f", script.toAbsolutePath().toString(),
         ))
-        variables.forEach { (name, value) -> command.addAll(listOf("-v", "$name=$value")) }
+        // 通过环境传递 JSON，避免 Windows 命令行解析吞掉双引号。
+        variables.keys.forEach { name ->
+            require(name.matches(Regex("[a-z][a-z0-9_]*")))
+            command.addAll(listOf("-c", "\\getenv $name HM_TEST_$name"))
+        }
+        command.addAll(listOf("-f", script.toAbsolutePath().toString()))
         val process = ProcessBuilder(command).redirectErrorStream(true)
+        variables.forEach { (name, value) -> process.environment()["HM_TEST_$name"] = value }
         System.getenv("HEALTHMIND_TEST_JDBC_PASSWORD")?.let { process.environment()["PGPASSWORD"] = it }
         val child = process.start()
         val output = child.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
