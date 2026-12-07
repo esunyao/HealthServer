@@ -31,11 +31,13 @@ from .fake_model import ScriptedMealModel
 TASK_ID = "11111111-1111-4111-8111-111111111111"
 ATTEMPT_ID = "22222222-2222-4222-8222-222222222222"
 SUCCESS = {
+    "portion_basis": "before_only",
     "overall_confidence": 0.5,
     "items": [
         {
             "name": "米饭",
             "weight_grams": 100,
+            "estimated_consumed_ratio": 1.0,
             "confidence": 0.5,
             "nutrients": [{"code": "ENERGY_KCAL", "value": 116}],
         }

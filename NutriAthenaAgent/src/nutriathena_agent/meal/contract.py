@@ -29,6 +29,7 @@ NutrientCode: TypeAlias = Literal[
     "VITAMIN_C",
 ]
 ReviewCode: TypeAlias = Literal[
+    "MISSING_BEFORE_MEAL_IMAGE",
     "IMAGE_UNAVAILABLE",
     "FOOD_UNRECOGNIZABLE",
     "WEIGHT_UNSUPPORTED",
@@ -68,6 +69,13 @@ class FoodItem(StrictResultModel):
     weight_grams: float = Field(gt=0)
     confidence: float = Field(ge=0, le=1)
     nutrients: list[Nutrient] = Field(min_length=1)
+    leftover_weight_grams: float | None = Field(default=None, ge=0)
+    estimated_consumed_ratio: float | None = Field(default=None, ge=0, le=1)
+
+    @field_validator("leftover_weight_grams", "estimated_consumed_ratio", mode="before")
+    @classmethod
+    def require_optional_numbers(cls, value: object) -> float | None:
+        return None if value is None else _strict_number(value)
 
     @field_validator("name")
     @classmethod
@@ -90,6 +98,7 @@ class FoodItem(StrictResultModel):
 
 
 class MealAnalysis(StrictResultModel):
+    portion_basis: Literal["before_only", "before_after"] = "before_only"
     overall_confidence: float = Field(ge=0, le=1)
     items: list[FoodItem] = Field(min_length=1, max_length=100)
 
@@ -127,7 +136,7 @@ def parse_meal_result(text: str) -> MealAnalysis | NeedsReview:
 
 
 def result_dict(result: MealAnalysis | NeedsReview) -> dict[str, object]:
-    return result.model_dump(mode="json")
+    return result.model_dump(mode="json", exclude_none=True)
 
 
 def validate_meal_result(payload: dict[str, object]) -> dict[str, object]:

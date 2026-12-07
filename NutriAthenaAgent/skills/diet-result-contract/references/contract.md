@@ -4,11 +4,13 @@
 
 ```json
 {
+  "portion_basis": "before_after",
   "overall_confidence": 0.8,
   "items": [
     {
       "name": "合成测试熟食",
       "weight_grams": 150,
+      "leftover_weight_grams": 30,
       "confidence": 0.8,
       "nutrients": [
         {"code": "DIETARY_FIBER", "value": 6}
@@ -18,7 +20,7 @@
 }
 ```
 
-合成示例仅展示字段和 4 g/100 g × 150 g = 6 g 换算，不是实际食物结论。
+合成示例仅展示字段和整份 4 g/100 g × 150 g = 6 g 换算。30 g 剩余只用于程序计算整桌比例 0.8，不改变整份营养。
 
 既有约定：items 为 1–100 项；name 非空且不超过 150 字符；weight_grams 为正数；confidence 和 overall_confidence 在 0–1；每项至少一个有依据的 nutrient，value 非负；禁止额外字段时不要塞入引用或解释。
 

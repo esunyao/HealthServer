@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Callable
 from uuid import UUID
 
@@ -33,6 +34,28 @@ from .input import build_meal_user_message, extract_final_text
 from .prompt import build_system_prompt
 
 _RECURSION_LIMIT = 12
+
+
+def normalize_portions(result: MealAnalysis | NeedsReview) -> MealAnalysis | NeedsReview:
+    if isinstance(result, NeedsReview):
+        return result
+    for item in result.items:
+        if result.portion_basis == "before_only":
+            item.leftover_weight_grams = None
+            item.estimated_consumed_ratio = 1.0
+        elif item.leftover_weight_grams is None:
+            item.estimated_consumed_ratio = None
+        else:
+            weight = Decimal(str(item.weight_grams))
+            leftover = Decimal(str(item.leftover_weight_grams))
+            if leftover > weight * Decimal("1.05"):
+                return NeedsReview(status="needs_review", reason_code="EVIDENCE_CONFLICT",
+                                   message="餐后剩余重量明显超过餐前整份重量，请复核。")
+            leftover = min(weight, leftover)
+            item.leftover_weight_grams = float(leftover)
+            item.estimated_consumed_ratio = float(((weight - leftover) / weight).quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP))
+    return result
 
 
 class LangChainMealRunner:
@@ -302,7 +325,7 @@ class LangChainMealRunner:
         if tracer.full:
             tracer.content("meal.model_output", final_text)
         try:
-            return parse_meal_result(final_text), None
+            return normalize_portions(parse_meal_result(final_text)), None
         except (ValidationError, ValueError, json.JSONDecodeError) as exception:
             error_type = type(exception).__name__
             validation_errors = (

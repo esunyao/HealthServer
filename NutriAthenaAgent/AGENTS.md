@@ -12,6 +12,8 @@
 
 ## 快速事实
 
+餐前整份与餐后估残的确定性处理见 `meal/runner.py`，新候选输出契约见 [Release 指南](doc/release.md)。
+
 | 项 | 值 |
 |---|---|
 | 类型 | 非 Gradle 模块；Python `>=3.11`，`uv` 管理（[`pyproject.toml`](./pyproject.toml)、`uv.lock`） |

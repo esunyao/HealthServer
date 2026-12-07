@@ -69,6 +69,10 @@ python -B -c "from nutriathena_agent.runtime.artifact import compute_artifact_sh
 
 ## 4. 准备输入、输出 schema 及摘要
 
+分量分析需要新候选 Release：成功输出新增 `portion_basis`，菜品可带剩余重量和整桌比例。
+按下文从当前 `MealAnalysis` 生成输出 schema、计算摘要，验证后再登记与晋升；
+不要覆写旧 release 或 MCP 工具快照。仅残盘时使用结构化拒绝码 `MISSING_BEFORE_MEAL_IMAGE`。
+
 | 变量 | 值 |
 |---|---|
 | `input_schema` | 完整 Kafka capture-ready 事件的 JSON Schema，参考 [`nutrition-capture-ready-v1.schema.json`](../../integration-contracts/src/main/resources/schema/nutrition-capture-ready-v1.schema.json)。 |
