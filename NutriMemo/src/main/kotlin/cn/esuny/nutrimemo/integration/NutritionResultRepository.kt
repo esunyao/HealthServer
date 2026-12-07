@@ -68,7 +68,14 @@ class NutritionResultRepository(private val jdbc: JdbcTemplate) {
     ).singleOrNull()
 
     fun hasManualOrCorrectedItems(mealId: Long): Boolean = jdbc.queryForObject(
-        "SELECT EXISTS(SELECT 1 FROM nutri.meal_items WHERE meal_id=? AND (data_source='manual' OR user_corrected))",
+        """
+        SELECT EXISTS(
+            SELECT 1 FROM nutri.meal_records m WHERE m.meal_id=?
+            AND (m.portion_basis='manual' OR EXISTS(
+                SELECT 1 FROM nutri.meal_items i WHERE i.meal_id=m.meal_id AND (i.data_source='manual' OR i.user_corrected)
+            ))
+        )
+        """.trimIndent(),
         Boolean::class.javaObjectType,
         mealId,
     ) == true

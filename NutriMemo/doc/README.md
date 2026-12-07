@@ -35,8 +35,8 @@ V4 将历史营养值回填为整份基准、历史比例设为 100%，并保留
 采集提交支持 `dinersCount`（1–50，默认 1）。修正餐次 `PUT` 的 `nutrients` 是整份营养；
 详情将 `baseNutrients` 和实际摄入 `nutrients` 分别返回。`PATCH /v1/nutri/meals/{mealId}/portions`
 在同一事务内按菜品调整 0–300% 的食用比例，并刷新餐次和当日汇总。调整不改变整份基准。
-AI 回写时一人餐可用餐后估残，多人餐仅按人数均分，整桌估残只作为参考。已手调菜品
-不会被晚到的 AI 结果替换；缺失餐前照的记录保留失败原因，需另用餐前照片提交。
+AI 回写时一人餐可用餐后估残，多人餐仅按人数均分，整桌估残只作为参考。晚到的 AI 结果
+不会替换人工修正的菜品，也不会重新添加用户已全部清空的菜品。
 
 - `/v1/nutri/capture-policy`：读取采集限制。
 - `/v1/nutri/capture-sessions/**`：创建、查询、取消、上传确认、提交和重试采集会话（提交与重试返回 202，表示已进入异步分析）。
@@ -68,8 +68,8 @@ AI 回写时一人餐可用餐后估残，多人餐仅按人数均分，整桌�
 `analysisStatus` 和 `analysisReport`；报告保存总体置信度、结果版本、复核/失败原因及分析时间，
 不生成健康建议或来源引用。
 
-completed、failed、review-required 是三种不同结果。`needs_review` 与 `failed` 都允许显式
-retry；人工修正数据优先于 AI 数据。无法解析的结果信封进入
+completed、failed、review-required 是三种不同结果。`needs_review` 与一般的 `failed` 允许显式
+retry；缺少餐前照是永久失败，保留原因，不重试同一组图片，需另用餐前照片提交。无法解析的结果信封进入
 `nutrition-analysis-result-dlt`，可解析的非法结果必须落 failed 报告，不能永久停留 analysing。
 不可恢复事件立即进入 DLT；数据库等普通异常先按 Spring Kafka 错误处理器有限重试。
 

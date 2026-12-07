@@ -2,6 +2,7 @@ package cn.esuny.nutrimemo.config
 
 import cn.esuny.nutrimemo.handler.BusinessException
 import cn.esuny.nutrimemo.identity.AuthenticatedUser
+import cn.esuny.nutrimemo.integration.NutritionResultRepository
 import cn.esuny.nutrimemo.model.*
 import cn.esuny.nutrimemo.persistence.NutriRepository
 import cn.esuny.nutrimemo.service.NutriService
@@ -53,4 +54,8 @@ internal fun verifyMigratedMealPortions(jdbc: JdbcTemplate) {
     }
     assertEquals(4, service.meal(user, 1).dinersCount)
     assertEquals(0, service.meal(user, 1).nutrients.single().amount.signum())
+    val cleared = tx.execute { service.replaceMeal(user, 1,
+        MealCorrectionRequest("lunch", original.consumedAt, "UTC", items = emptyList())) }!!
+    assertTrue(cleared.items.isEmpty())
+    assertTrue(NutritionResultRepository(jdbc).hasManualOrCorrectedItems(1))
 }
