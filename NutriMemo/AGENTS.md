@@ -19,7 +19,7 @@
 | 端口 | `${SERVER_PORT:8099}` |
 | 技术栈 | WebMVC（Servlet）+ PostgreSQL（`nutri` schema）+ Kafka + S3 兼容对象存储（客户端直传） |
 | 配置来源 | [`application.yaml`](./src/main/resources/application.yaml)；Nacos `NutriMemo_Application.yaml`（group `NUTRIMEMO_GROUP`） |
-| 迁移 | [`db/migration/V1__create_nutri_data_collection.sql`](./src/main/resources/db/migration/V1__create_nutri_data_collection.sql)（11 张表 + 11 条营养素种子）、[`V2__enable_kafka_delivery.sql`](./src/main/resources/db/migration/V2__enable_kafka_delivery.sql)（outbox `publishing`/`locked_at`、inbox `attempt_count`） |
+| 迁移 | [`db/migration/`](./src/main/resources/db/migration/)：V1 建表，V2 启用 Kafka 投递，V3 保存分析报告，V4 保存共餐人数、整份营养与食用比例 |
 | 契约 | [`openapi.yaml`](./openapi.yaml) v2.0.0；跨服务事件见 [../integration-contracts/AGENTS.md](../integration-contracts/AGENTS.md) |
 | Kafka 消费 | `enable-auto-commit: false`、`ack-mode: record`、消费组 `nutrimemo-analysis-result-v1` |
 | 持久层 | 主体是 [`persistence/NutriRepository.kt`](./src/main/kotlin/cn/esuny/nutrimemo/persistence/NutriRepository.kt)（JdbcTemplate 手写 SQL）；MyBatis-Plus 仅用于 ID/配置 |

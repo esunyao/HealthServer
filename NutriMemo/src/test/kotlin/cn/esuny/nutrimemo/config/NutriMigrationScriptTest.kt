@@ -40,4 +40,16 @@ class NutriMigrationScriptTest {
         assertContains(reports, "status IN ('completed', 'failed', 'needs_review')")
         assertContains(reports, "reason_code ~ '^[A-Z0-9_]{1,64}\$'")
     }
+
+    @Test
+    fun `portion migration adds distinct baseline and consumed values`() {
+        val sql = requireNotNull(
+            javaClass.classLoader.getResource("db/migration/V4__add_portion_tracking.sql"),
+        ).readText()
+        assertContains(sql, "CHECK (diners_count BETWEEN 1 AND 50)")
+        assertContains(sql, "CHECK (consumed_ratio BETWEEN 0 AND 3.0000)")
+        assertContains(sql, "SET consumed_weight_g = estimated_weight_g")
+        assertContains(sql, "SET base_amount = amount")
+        assertContains(sql, "ALTER COLUMN base_amount SET NOT NULL")
+    }
 }

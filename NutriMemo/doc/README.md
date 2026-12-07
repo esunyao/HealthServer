@@ -7,7 +7,7 @@ HealthServer 的拍照膳食记录服务（默认端口 `8099`）。客户端创
 | 组件 | 说明 |
 |---|---|
 | Web | Spring WebMVC（Servlet） |
-| 数据库 | PostgreSQL，`nutri` schema；Flyway V3 增加 `needs_review` 与 `meal_analysis_reports` |
+| 数据库 | PostgreSQL，`nutri` schema；V3 保存分析报告，V4 增加共餐人数、整份基准与实际摄入字段 |
 | 消息 | Kafka，outbox 发布与结果事件消费 |
 | 对象存储 | S3 兼容协议，客户端通过 presigned URL 直传 |
 | 契约 | `NutriMemo/openapi.yaml` v2.0.0 |
@@ -26,6 +26,9 @@ HealthServer 的拍照膳食记录服务（默认端口 `8099`）。客户端创
 ```
 
 outbox 负责可靠发布；Kafka 是服务间事件通道。分析结果消费使用 `enable-auto-commit=false`，Spring listener 的确认模式是 `record`。
+
+V4 将历史营养值回填为整份基准、历史比例设为 100%，并保留原摄入汇总。迁移要求
+所有营养写入路径提供整份基准，须与对应版本的 NutriMemo 成套上线，不单独部署。
 
 ## 接口范围
 
@@ -50,6 +53,10 @@ outbox 负责可靠发布；Kafka 是服务间事件通道。分析结果消费�
 ```
 
 `bootRun` 需要 PostgreSQL、Kafka、Nacos、Authentik 和 S3 兼容对象存储的环境配置。
+
+设置 `NUTRIMEMO_TEST_JDBC_URL`（以及需要时的 `NUTRIMEMO_TEST_JDBC_USER`、
+`NUTRIMEMO_TEST_JDBC_PASSWORD`）可执行真实 PostgreSQL 迁移回归。必须使用没有
+`nutri` schema 的一次性测试库，不要指向业务库。
 
 `GET /v1/nutri/meals/{mealId}` 是结构化营养报告入口。响应包含菜品、份量、营养素、
 `analysisStatus` 和 `analysisReport`；报告保存总体置信度、结果版本、复核/失败原因及分析时间，
