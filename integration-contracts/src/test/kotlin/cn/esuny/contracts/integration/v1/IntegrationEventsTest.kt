@@ -15,6 +15,39 @@ class IntegrationEventsTest {
     private val mapper = ObjectMapper().registerKotlinModule().registerModule(JavaTimeModule())
 
     @Test
+    fun `legacy ready and failed keep their wire shapes and missing mode means full`() {
+        val id = UUID.randomUUID()
+        val ready = """{"capture_session_id":"$id","meal_id":3}"""
+        val old = mapper.readValue(ready, NutritionCaptureReadyPayload::class.java)
+        assertEquals(AnalysisModes.FULL, AnalysisModes.effective(old.analysisMode))
+        assertEquals(mapper.readTree(ready), mapper.readTree(mapper.writeValueAsString(old)))
+        val failure = """{"task_id":"$id","capture_session_id":"$id","meal_id":3,"error_code":"FAIL","failure_category":"permanent","retryable":false,"error_summary":"failed"}"""
+        val failed = mapper.readValue(failure, NutritionAnalysisFailedPayload::class.java)
+        assertEquals(mapper.readTree(failure), mapper.readTree(mapper.writeValueAsString(failed)))
+        assertTrue(mapper.writeValueAsString(failed.copy(analysisMode = AnalysisModes.REFINEMENT)).contains("\"analysis_mode\":\"portion_refinement\""))
+        assertFailsWith<IllegalArgumentException> { old.copy(analysisMode = "other") }
+    }
+
+    @Test
+    fun `refinement updates reference existing ids only and require consistent image evidence`() {
+        val id = UUID.randomUUID()
+        val portion = RefinedItemPortion(2, 50.toBigDecimal(), "0.75".toBigDecimal(), 1.toBigDecimal())
+        val stage = DetectedImageStage(3, "after_meal")
+        val result = NutritionPortionRefinementCompletedPayload(id, id, 4, 1, 1.toBigDecimal(), false, listOf(portion), listOf(stage))
+        val wire = mapper.writeValueAsString(result)
+        assertEquals(result, mapper.readValue(wire, NutritionPortionRefinementCompletedPayload::class.java))
+        assertEquals(setOf("item_id","leftover_weight_grams","estimated_consumed_ratio","confidence"),
+            mapper.readTree(wire)["item_portions"][0].fieldNames().asSequence().toSet())
+        assertFailsWith<IllegalArgumentException> { result.copy(noAfterMealImageDetected = true) }
+        assertFailsWith<IllegalArgumentException> { result.copy(itemPortions = listOf(portion, portion)) }
+        assertFailsWith<IllegalArgumentException> { result.copy(imageStages = listOf(stage, stage.copy(stage = "before_meal"))) }
+        assertFailsWith<IllegalArgumentException> { stage.copy(stage = "other") }
+        assertFailsWith<IllegalArgumentException> { portion.copy(estimatedConsumedRatio = 2.toBigDecimal()) }
+        val noAfter = result.copy(imageStages = listOf(stage.copy(stage = "unclear")), itemPortions = emptyList(), noAfterMealImageDetected = true)
+        assertTrue(mapper.readTree(mapper.writeValueAsString(noAfter))["no_after_meal_image_detected"].asBoolean())
+    }
+
+    @Test
     fun `old completion round trips without portion keys and new fields use wire names`() {
         val old = """{"task_id":"00000000-0000-0000-0000-000000000001","capture_session_id":"00000000-0000-0000-0000-000000000002","meal_id":1,"result_version":1,"overall_confidence":1,"items":[{"name":"rice","weight_grams":80,"confidence":1,"nutrients":[]}]}"""
         val payload = mapper.readValue(old, NutritionAnalysisCompletedPayload::class.java)

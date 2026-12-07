@@ -25,6 +25,13 @@
         "result_version": {"type": "integer", "minimum": 1},
         "overall_confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "portion_basis": {"enum": ["before_only", "before_after"]},
+        "image_stages": {
+          "type": "array", "minItems": 1, "maxItems": 10, "uniqueItems": true,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["image_id", "stage"],
+            "properties": {"image_id": {"type": "integer", "minimum": 1}, "stage": {"enum": ["before_meal", "after_meal", "unclear"]}}
+          }
+        },
         "items": {
           "type": "array",
           "items": {

@@ -4,6 +4,11 @@ info:
   version: 1.0.0
   description: Logical event contract. Physical Kafka topics and consumer groups are deployment configuration.
 channels:
+  nutritionPortionRefinementCompleted:
+    address: "{portionRefinementCompletedDestination}"
+    messages:
+      refined:
+        $ref: '#/components/messages/NutritionPortionRefinementCompleted'
   nutritionCaptureReady:
     address: "{captureReadyDestination}"
     messages:
@@ -25,6 +30,10 @@ channels:
       reviewRequired:
         $ref: '#/components/messages/NutritionAnalysisReviewRequired'
 operations:
+  sendPortionRefinementCompleted:
+    action: send
+    channel:
+      $ref: '#/channels/nutritionPortionRefinementCompleted'
   receiveCaptureReady:
     action: receive
     channel:
@@ -43,6 +52,11 @@ operations:
       $ref: '#/channels/nutritionAnalysisReviewRequired'
 components:
   messages:
+    NutritionPortionRefinementCompleted:
+      name: nutrition.portion_refinement.completed.v1
+      description: Updates image stages and estimated portions of existing dishes only.
+      payload:
+        $ref: '../schema/nutrition-portion-refinement-completed-v1.schema.json'
     NutritionCaptureReady:
       name: nutrition.capture.ready.v1
       payload:

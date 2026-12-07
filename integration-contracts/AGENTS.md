@@ -24,7 +24,7 @@
 
 ## 契约内容
 
-事件类型常量（`NutritionEventTypes`）：`nutrition.capture.ready.v1`、`nutrition.analysis.completed.v1`、`nutrition.analysis.failed.v1`、`nutrition.analysis.review_required.v1`；`SCHEMA_VERSION = "1.0"`。
+事件类型常量（`NutritionEventTypes`）：`nutrition.capture.ready.v1`、`nutrition.analysis.completed.v1`、`nutrition.analysis.failed.v1`、`nutrition.analysis.review_required.v1`、`nutrition.portion_refinement.completed.v1`；`SCHEMA_VERSION = "1.0"`。后者为独立通道，只能表达既有菜品的估残与图片阶段，见 [事件边界](./doc/README.md)。
 
 泛型信封 `IntegrationEvent<T>` 字段：`event_id`、`event_type`、`occurred_at`、`producer`、`trace_id`、`subject_id`、`aggregate_type`、`aggregate_id`、`schema_version`、`payload`（序列化为 snake_case）。
 

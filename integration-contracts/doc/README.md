@@ -11,6 +11,7 @@ NutriMemo、HealthMind 与 NutriAthenaAgent 共享本模块；修改契约时应
 | `src/main/resources/schema/nutrition-capture-ready-v1.schema.json` | 采集完成事件 |
 | `src/main/resources/schema/nutrition-analysis-completed-v1.schema.json` | 分析成功事件 |
 | `src/main/resources/schema/nutrition-analysis-failed-v1.schema.json` | 分析失败事件 |
+| `src/main/resources/schema/nutrition-portion-refinement-completed-v1.schema.json` | 既有菜品的估残结果，不包含整份基准 |
 | `src/main/resources/schema/nutrition-analysis-review-required-v1.schema.json` | 需要人工复核事件 |
 | `src/main/resources/asyncapi/nutrition-analysis-v1.yaml` | AsyncAPI 3.0 收发描述 |
 | `src/main/kotlin/cn/esuny/contracts/integration/v1/IntegrationEvents.kt` | Kotlin 事件类型和数据类 |
@@ -24,6 +25,7 @@ NutriMemo、HealthMind 与 NutriAthenaAgent 共享本模块；修改契约时应
 | `nutrition.analysis.completed.v1` | HealthMind → NutriMemo |
 | `nutrition.analysis.failed.v1` | HealthMind → NutriMemo |
 | `nutrition.analysis.review_required.v1` | HealthMind → NutriMemo |
+| `nutrition.portion_refinement.completed.v1` | HealthMind → NutriMemo，独立于全量完成通道 |
 
 物理 topic 使用短横线，例如 `nutrition-capture-ready`；逻辑 `event_type` 使用点号和版本。两者不是同一个字符串。AsyncAPI 中的地址是参数化占位符，物理名称属于部署配置。
 
@@ -38,6 +40,10 @@ Schema 的 `$id` 统一使用 `https://healthmind.local/schema/...` 命名空间
 重量和营养均为整份，不代表个人摄入。缺餐前照通过 `failed` 事件传递
 `MISSING_BEFORE_MEAL_IMAGE`，属于不可重试的永久业务失败。
 
+采集和失败事件的 `analysis_mode` 缺省即 `full_analysis`；`portion_refinement` 失败只结束延伸分析。
+全量完成事件可选带 `image_stages`。延伸完成事件必须带图片阶段，且只列出已知菜品 ID 的剩余克重、比例和置信度；
+未发现餐后图时 `no_after_meal_image_detected=true`，不得附带任何比例更新。
+
 ## Agent Protocol
 
 HealthMind 与 NutriAthenaAgent 的 Thread/Run 字段以 `agent-protocol/v1/` 为准。Thread 响应必须包含 `thread_id` 与 `metadata.task_id/attempt_id`；不可只在各自测试中维护 mock 样例。详见 [agent-protocol.md](./agent-protocol.md)。
@@ -47,7 +53,8 @@ HealthMind 与 NutriAthenaAgent 的 Thread/Run 字段以 `agent-protocol/v1/` �
 ```bash
 ./gradlew :integration-contracts:test
 ./gradlew :integration-contracts:build
-cd NutriAthenaAgent && uv run pytest -q
+cd NutriAthenaAgent && uv run --frozen python ../integration-contracts/src/test/python/test_portion_event_schema.py -v
+uv run pytest -q
 ```
 
 ## 进一步阅读

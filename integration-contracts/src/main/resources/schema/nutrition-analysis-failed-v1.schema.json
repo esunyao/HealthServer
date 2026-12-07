@@ -22,6 +22,7 @@
         "task_id": {"type": "string", "format": "uuid"},
         "capture_session_id": {"type": "string", "format": "uuid"},
         "meal_id": {"type": "integer"},
+        "analysis_mode": {"enum": ["full_analysis", "portion_refinement"], "default": "full_analysis"},
         "error_code": {"type": "string", "minLength": 1},
         "failure_category": {"enum": ["transient", "permanent", "contract", "timeout", "cancelled"]},
         "retryable": {"type": "boolean"},

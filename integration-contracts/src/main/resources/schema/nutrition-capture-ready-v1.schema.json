@@ -20,7 +20,8 @@
       "required": ["capture_session_id", "meal_id"],
       "properties": {
         "capture_session_id": {"type": "string", "format": "uuid"},
-        "meal_id": {"type": "integer"}
+        "meal_id": {"type": "integer"},
+        "analysis_mode": {"enum": ["full_analysis", "portion_refinement"], "default": "full_analysis"}
       }
     }
   }
