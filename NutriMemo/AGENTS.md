@@ -19,7 +19,7 @@
 | 端口 | `${SERVER_PORT:8099}` |
 | 技术栈 | WebMVC（Servlet）+ PostgreSQL（`nutri` schema）+ Kafka + S3 兼容对象存储（客户端直传） |
 | 配置来源 | [`application.yaml`](./src/main/resources/application.yaml)；Nacos `NutriMemo_Application.yaml`（group `NUTRIMEMO_GROUP`） |
-| 迁移 | [`db/migration/`](./src/main/resources/db/migration/)：V1 建表，V2 启用 Kafka 投递，V3 保存分析报告，V4 保存共餐人数、整份营养与食用比例 |
+| 迁移 | [`db/migration/`](./src/main/resources/db/migration/)：V1 建表，V2 启用 Kafka 投递，V3 保存分析报告，V4 保存共餐人数、整份营养与食用比例；[V5](./src/main/resources/db/migration/V5__add_supplemental_images_and_portion_refinement.sql) 保存上传批次、图片阶段与独立的分量延伸分析状态 |
 | 分量接口 | 采集人数、整份基准修正与批量比例调整见 [`openapi.yaml`](./openapi.yaml)；换算与汇总位于 `NutriRepository` |
 | 分量回写 | 单人估残、显式空值兼容、多人均分及人工修正保护见 `NutritionAnalysisResultService` 与同名测试 |
 | 契约 | [`openapi.yaml`](./openapi.yaml) v2.0.0；跨服务事件见 [../integration-contracts/AGENTS.md](../integration-contracts/AGENTS.md) |

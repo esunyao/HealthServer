@@ -12,7 +12,7 @@ import kotlin.test.assertFailsWith
 
 class PortionMigrationIntegrationTest {
     @Test
-    fun `V4 backfills existing nutrition and enforces portion limits`() {
+    fun `V4 backfills nutrition and V5 preserves completed meals during refinement`() {
         val url = System.getenv("NUTRIMEMO_TEST_JDBC_URL").orEmpty()
         assumeTrue(url.isNotBlank(), "需要显式提供隔离的 PostgreSQL 测试数据库")
         val source = DriverManagerDataSource(
@@ -54,7 +54,7 @@ class PortionMigrationIntegrationTest {
             FROM nutri.nutrient_definitions WHERE nutrient_code='ENERGY_KCAL'
             """.trimIndent(),
         )
-        assertEquals(1, FlywayConfig().flyway(source).migrate().migrationsExecuted)
+        assertEquals(1, Flyway.configure().dataSource(source).schemas("nutri").target("4").load().migrate().migrationsExecuted)
 
         assertEquals(
             true,
@@ -99,6 +99,7 @@ class PortionMigrationIntegrationTest {
         ).forEach { sql ->
             assertFailsWith<DataIntegrityViolationException> { jdbc.update(sql) }
         }
+        verifyRefinementMigration(jdbc)
         verifyMigratedMealPortions(jdbc)
     }
 }
