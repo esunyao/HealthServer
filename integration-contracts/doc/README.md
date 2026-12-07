@@ -33,6 +33,11 @@ Schema 的 `$id` 统一使用 `https://healthmind.local/schema/...` 命名空间
 
 跨语言序列化必须保持 UUID、时间和大整数的契约精度；具体字段约束以 JSON Schema 为准。
 
+完成事件可选 `portion_basis`（`before_only` / `before_after`），每道菜可附餐后剩余克重
+`leftover_weight_grams` 与整桌消耗比例 `estimated_consumed_ratio`。没有这些字段的旧事件仍有效。
+重量和营养均为整份，不代表个人摄入。缺餐前照通过 `failed` 事件传递
+`MISSING_BEFORE_MEAL_IMAGE`，属于不可重试的永久业务失败。
+
 ## Agent Protocol
 
 HealthMind 与 NutriAthenaAgent 的 Thread/Run 字段以 `agent-protocol/v1/` 为准。Thread 响应必须包含 `thread_id` 与 `metadata.task_id/attempt_id`；不可只在各自测试中维护 mock 样例。详见 [agent-protocol.md](./agent-protocol.md)。

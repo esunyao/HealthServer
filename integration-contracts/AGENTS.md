@@ -47,7 +47,7 @@ Payload：
 
 - **逻辑 event_type ≠ 物理 topic**：`event_type` 用点号+版本（如 `nutrition.capture.ready.v1`）；物理 topic 用短横线（如 `nutrition-capture-ready`），且 AsyncAPI 里是**参数化地址**（`{captureReadyDestination}` 等）——物理名称属于部署配置，不要写死或混称。
 - **`aggregate_id` 双重含义**：事件信封中 `aggregate_id` 是 meal ID；NutriMemo outbox 内部的 `aggregate_id` 是 capture session UUID（并作为 Kafka key）。阅读实现时不能混称。
-- **review 不是 failed**：`needs_review` 使用 `nutrition.analysis.review_required.v1`；只有技术异常、契约错误和传输耗尽使用 failed。
+- **review 不是 failed**：`needs_review` 使用 `nutrition.analysis.review_required.v1`；缺餐前照使用永久失败 `MISSING_BEFORE_MEAL_IMAGE`。完成事件的可选分量字段见 [契约说明](./doc/README.md)。
 - **Agent Protocol 同夹具**：Kotlin 与 Python 必须读取 `agent-protocol/v1/examples/` 同一份 JSON，避免各自 mock 出不同契约。
 - **`schema_version` 与文件名**：`SCHEMA_VERSION = "1.0"`，文件名后缀 `v1` 指事件契约主版本；两者不是同一套编号体系。
 - **修改必须同步三处**：Kotlin 类型、JSON Schema、AsyncAPI——并检查 NutriMemo 与 HealthMind 两个消费/发布方；只改一处会造成跨语言运行期不一致。

@@ -1,6 +1,7 @@
 package cn.esuny.contracts.integration.v1
 
 import com.fasterxml.jackson.annotation.JsonProperty
+import com.fasterxml.jackson.annotation.JsonInclude
 import java.math.BigDecimal
 import java.time.Instant
 import java.util.UUID
@@ -31,6 +32,7 @@ data class NutritionCaptureReadyPayload(
     @JsonProperty("meal_id") val mealId: Long,
 )
 
+@JsonInclude(JsonInclude.Include.NON_NULL)
 data class NutritionAnalysisCompletedPayload(
     @JsonProperty("task_id") val taskId: UUID,
     @JsonProperty("capture_session_id") val captureSessionId: UUID,
@@ -38,14 +40,27 @@ data class NutritionAnalysisCompletedPayload(
     @JsonProperty("result_version") val resultVersion: Int,
     @JsonProperty("overall_confidence") val overallConfidence: BigDecimal,
     val items: List<AnalyzedMealItem>,
-)
+    @JsonProperty("portion_basis") val portionBasis: String? = null,
+) {
+    init {
+        require(portionBasis == null || portionBasis in setOf("before_only", "before_after"))
+    }
+}
 
+@JsonInclude(JsonInclude.Include.NON_NULL)
 data class AnalyzedMealItem(
     val name: String,
     @JsonProperty("weight_grams") val weightGrams: BigDecimal,
     val confidence: BigDecimal,
     val nutrients: List<AnalyzedNutrient>,
-)
+    @JsonProperty("leftover_weight_grams") val leftoverWeightGrams: BigDecimal? = null,
+    @JsonProperty("estimated_consumed_ratio") val estimatedConsumedRatio: BigDecimal? = null,
+) {
+    init {
+        require(leftoverWeightGrams == null || leftoverWeightGrams.signum() >= 0)
+        require(estimatedConsumedRatio == null || estimatedConsumedRatio in BigDecimal.ZERO..BigDecimal.ONE)
+    }
+}
 
 data class AnalyzedNutrient(
     val code: String,

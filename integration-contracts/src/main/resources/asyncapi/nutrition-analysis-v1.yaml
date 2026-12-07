@@ -49,10 +49,12 @@ components:
         $ref: '../schema/nutrition-capture-ready-v1.schema.json'
     NutritionAnalysisCompleted:
       name: nutrition.analysis.completed.v1
+      description: Optional portion_basis is before_only or before_after. Items may carry nonnegative leftover_weight_grams and estimated_consumed_ratio between 0 and 1. Weights and nutrients describe the full dish.
       payload:
         $ref: '../schema/nutrition-analysis-completed-v1.schema.json'
     NutritionAnalysisFailed:
       name: nutrition.analysis.failed.v1
+      description: MISSING_BEFORE_MEAL_IMAGE is a permanent, non-retryable business failure.
       payload:
         $ref: '../schema/nutrition-analysis-failed-v1.schema.json'
     NutritionAnalysisReviewRequired:

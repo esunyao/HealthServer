@@ -7,10 +7,27 @@ import java.time.Instant
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertFalse
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class IntegrationEventsTest {
     private val mapper = ObjectMapper().registerKotlinModule().registerModule(JavaTimeModule())
+
+    @Test
+    fun `old completion round trips without portion keys and new fields use wire names`() {
+        val old = """{"task_id":"00000000-0000-0000-0000-000000000001","capture_session_id":"00000000-0000-0000-0000-000000000002","meal_id":1,"result_version":1,"overall_confidence":1,"items":[{"name":"rice","weight_grams":80,"confidence":1,"nutrients":[]}]}"""
+        val payload = mapper.readValue(old, NutritionAnalysisCompletedPayload::class.java)
+        assertEquals(mapper.readTree(old), mapper.readTree(mapper.writeValueAsString(payload)))
+        val item = payload.items.single().copy(leftoverWeightGrams = 20.toBigDecimal(), estimatedConsumedRatio = "0.75".toBigDecimal())
+        val new = mapper.readTree(mapper.writeValueAsString(payload.copy(items = listOf(item), portionBasis = "before_after")))
+        assertEquals("before_after", new["portion_basis"].asText())
+        assertEquals(20, new["items"][0]["leftover_weight_grams"].asInt())
+        assertEquals("0.75", new["items"][0]["estimated_consumed_ratio"].asText())
+        assertFailsWith<IllegalArgumentException> { item.copy(estimatedConsumedRatio = "1.1".toBigDecimal()) }
+        assertFailsWith<IllegalArgumentException> { item.copy(leftoverWeightGrams = (-1).toBigDecimal()) }
+        assertFailsWith<IllegalArgumentException> { payload.copy(portionBasis = "manual") }
+    }
 
     @Test
     fun `serializes public fields as snake case`() {

@@ -24,6 +24,7 @@
         "meal_id": {"type": "integer"},
         "result_version": {"type": "integer", "minimum": 1},
         "overall_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "portion_basis": {"enum": ["before_only", "before_after"]},
         "items": {
           "type": "array",
           "items": {
@@ -33,6 +34,8 @@
             "properties": {
               "name": {"type": "string", "minLength": 1},
               "weight_grams": {"type": "number", "minimum": 0},
+              "leftover_weight_grams": {"type": "number", "minimum": 0},
+              "estimated_consumed_ratio": {"type": "number", "minimum": 0, "maximum": 1},
               "confidence": {"type": "number", "minimum": 0, "maximum": 1},
               "nutrients": {
                 "type": "array",
