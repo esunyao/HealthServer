@@ -71,6 +71,9 @@ class TaskExecutionService(
                     if (node.path("status").asString() == "needs_review") {
                         val reason = reviewReasonCode(node.path("reason_code").asString())
                         val message = node.path("message").asString().takeIf { it.isNotBlank() }?.take(500) ?: "Agent requested review"
+                        if (command.taskTypeCode == MealTaskAdapter.MEAL_ANALYSIS_TASK_TYPE && reason == "MISSING_BEFORE_MEAL_IMAGE") {
+                            throw TaskExecutionException(reason, FailureCategory.PERMANENT, message)
+                        }
                         val failure = TaskExecutionException("AGENT_NEEDS_REVIEW", FailureCategory.PERMANENT, message)
                         repository.fail(
                             command,

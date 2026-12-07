@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import tools.jackson.databind.JsonNode
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.time.Instant
@@ -174,6 +175,10 @@ class NutritionAnalysisResultService(
         val resultVersion = positiveInt(payload, "result_version")
         val confidence = unitDecimal(payload, "overall_confidence")
         val inputs = parseItems(payload)
+        val basis = if (payload.has("portion_basis")) requiredText(payload, "portion_basis")
+            else if (inputs.any { it.leftover != null }) "before_after" else "before_only"
+        require(basis in setOf("before_only", "before_after") &&
+            (basis != "before_only" || inputs.none { it.leftover != null })) { "INVALID_PORTION_BASIS" }
         val codes = inputs.flatMap { it.nutrients }.map { it.first }.toSet()
         val definitions = nutriRepository.nutrientsByCodes(codes).associateBy { it.nutrientCode }
         require(definitions.size == codes.size && definitions.values.all { it.active }) { "UNKNOWN_NUTRIENT_CODE" }
@@ -193,12 +198,19 @@ class NutritionAnalysisResultService(
             AiWritebackDecision.APPLY_AI -> Unit
         }
         val items = inputs.mapIndexed { index, input ->
-            MealItemRecord(ids.nextId(), meal.mealId, index + 1, input.name, input.weight, input.confidence, "ai", false, null)
+            val tableRatio = input.leftover?.let { (input.weight - it).max(BigDecimal.ZERO).divide(input.weight, 4, RoundingMode.HALF_UP) }
+            val shared = meal.dinersCount > 1
+            val ratio = if (shared) BigDecimal.ONE.divide(meal.dinersCount.toBigDecimal(), 4, RoundingMode.HALF_UP)
+                else tableRatio ?: BigDecimal.ONE
+            MealItemRecord(ids.nextId(), meal.mealId, index + 1, input.name, input.weight, input.confidence, "ai", false, null,
+                leftoverWeightG = input.leftover, aiConsumedRatio = tableRatio, consumedRatio = ratio,
+                ratioSource = if (shared) "diners_default" else if (tableRatio != null) "ai_before_after" else "default_full")
         }
         val values = items.zip(inputs).associate { (item, input) ->
             item.itemId to input.nutrients.map { (code, value) -> definitions.getValue(code) to value }
         }
         nutriRepository.replaceAiItems(meal.mealId, items, values)
+        nutriRepository.updatePortionBasis(meal.mealId, basis)
         resultRepository.markCompleted(meal, updateMeal = true)
         nutriRepository.recalculateDaily(meal.userId, meal.localDate, ids.nextId())
         return true
@@ -306,7 +318,11 @@ class NutritionAnalysisResultService(
             code to value
         }
         require(nutrients.isNotEmpty() && nutrients.map { it.first }.toSet().size == nutrients.size) { "INVALID_NUTRIENTS_$index" }
-        return AiItem(name, weight, confidence, nutrients)
+        val leftover = if (node.has("leftover_weight_grams")) decimal(node, "leftover_weight_grams").also {
+            require(it.signum() >= 0 && it <= weight * BigDecimal("1.05")) { "INVALID_LEFTOVER_WEIGHT" }
+        }.min(weight) else null
+        if (node.has("estimated_consumed_ratio")) unitDecimal(node, "estimated_consumed_ratio")
+        return AiItem(name, weight, confidence, nutrients, leftover)
     }
 
     private fun positiveInt(node: JsonNode, field: String): Int {
@@ -391,6 +407,7 @@ class NutritionAnalysisResultService(
         val weight: BigDecimal,
         val confidence: BigDecimal,
         val nutrients: List<Pair<String, BigDecimal>>,
+        val leftover: BigDecimal?,
     )
 
     private data class RejectedMealContext(

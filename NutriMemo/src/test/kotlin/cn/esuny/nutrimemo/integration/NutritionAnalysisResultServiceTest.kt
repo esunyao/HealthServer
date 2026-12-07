@@ -82,6 +82,26 @@ class NutritionAnalysisResultServiceTest {
     }
 
     @Test
+    fun `group share and solo consumption are independent of the model's ratio`() {
+        every { inbox.saveReport(any()) } returns true
+        every { nutri.nutrientsByCodes(any()) } returns listOf(NutrientDefinition(1001, "ENERGY_KCAL", "能量", "kcal", true))
+        val items = mutableListOf<List<cn.esuny.nutrimemo.model.MealItemRecord>>()
+        every { nutri.replaceAiItems(42, capture(items), any()) } returns Unit
+        val after = completedEvent().replace("\"weight_grams\":150",
+            "\"weight_grams\":150,\"leftover_weight_grams\":60,\"estimated_consumed_ratio\":0.99")
+        for (diners in listOf(1, 4)) {
+            every { inbox.lockMeal(SESSION_UUID, 42) } returns meal.copy(dinersCount = diners)
+            service.process(after)
+            val item = items.last().single()
+            assertEquals(BigDecimal("0.6000"), item.aiConsumedRatio)
+            assertEquals(if (diners == 1) BigDecimal("0.6000") else BigDecimal("0.2500"), item.consumedRatio)
+            assertEquals(if (diners == 1) "ai_before_after" else "diners_default", item.ratioSource)
+            service.process(completedEvent())
+            assertEquals(if (diners == 1) BigDecimal.ONE else BigDecimal("0.2500"), items.last().single().consumedRatio)
+        }
+    }
+
+    @Test
     fun `failed event terminalizes an analysing meal and stores reason`() {
         val report = slot<MealAnalysisReportRecord>()
         every { inbox.saveReport(capture(report)) } returns true

@@ -49,7 +49,7 @@ class NutritionResultRepository(private val jdbc: JdbcTemplate) {
 
     fun lockMeal(captureSessionId: UUID, mealId: Long): ResultMeal? = jdbc.query(
         """
-        SELECT meal_id,capture_session_id,user_id,local_date,analysis_status,status
+        SELECT meal_id,capture_session_id,user_id,local_date,analysis_status,status,diners_count
           FROM nutri.meal_records
          WHERE meal_id=? AND capture_session_id=? FOR UPDATE
         """.trimIndent(),
@@ -61,6 +61,7 @@ class NutritionResultRepository(private val jdbc: JdbcTemplate) {
                 rs.getObject("local_date", LocalDate::class.java),
                 rs.getString("analysis_status"),
                 rs.getString("status"),
+                rs.getInt("diners_count"),
             )
         },
         mealId, captureSessionId,
@@ -187,6 +188,7 @@ class NutritionResultRepository(private val jdbc: JdbcTemplate) {
         val localDate: LocalDate,
         val analysisStatus: String,
         val status: String,
+        val dinersCount: Int = 1,
     )
 
     private data class ExistingInbox(val digest: String, val status: String)

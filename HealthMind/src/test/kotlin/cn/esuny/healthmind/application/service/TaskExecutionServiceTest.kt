@@ -144,6 +144,24 @@ class TaskExecutionServiceTest {
     }
 
     @Test
+    fun `missing before image produces a permanent non retryable failed event`() {
+        val runId = UUID.randomUUID()
+        val command = command().copy(agentRunId = runId)
+        val code = "MISSING_BEFORE_MEAL_IMAGE"
+        every { repository.claimDue() } returns command
+        every { agent.inspect(command) } returns AgentRunState.Succeeded(AgentRunResult(runId,
+            """{"status":"needs_review","reason_code":"$code","message":"missing before image"}"""))
+        service.advanceNext()
+        val event = slot<cn.esuny.healthmind.application.port.out.TaskOutboxMessage>()
+        verify { repository.fail(command, any(), FailureCategory.PERMANENT, code, capture(event)) }
+        assertEquals("nutrition.analysis.failed.v1", event.captured.eventType)
+        val payload = event.captured.payload.path("payload")
+        assertEquals(code, payload.path("error_code").asString())
+        assertEquals("permanent", payload.path("failure_category").asString())
+        assertEquals(false, payload.path("retryable").booleanValue())
+    }
+
+    @Test
     fun `review output emits a failure instead of a nutrition result`() {
         val runId = UUID.randomUUID()
         val command = command().copy(agentRunId = runId)

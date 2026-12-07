@@ -133,6 +133,8 @@ class NutriService(
         if (session.status !in setOf("failed", "needs_review")) conflict("仅识别失败或需要复核的会话可以重试")
         if (repository.confirmedImageCount(sessionId) == 0) bad("会话没有可用于重试的已确认图片")
         val meal = repository.mealByCaptureSession(sessionId, user.userId) ?: notFound()
+        if (repository.analysisReport(meal.mealId)?.reasonCode == "MISSING_BEFORE_MEAL_IMAGE")
+            conflict("缺少餐前照片，请使用餐前照重新提交")
         repository.updateMealAnalysisStatus(meal.mealId, user.userId, "queued")
         repository.updateSessionStatus(sessionId, user.userId, "ready_for_analysis", true)
         val eventId = UUID.randomUUID()

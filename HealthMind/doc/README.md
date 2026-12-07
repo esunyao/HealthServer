@@ -59,6 +59,9 @@ HealthMind 不拥有用户健康记录、餐食记录、图片、Prompt、知识
 
 V4 迁移是一次性破坏性切换：清空 HealthMind 的旧运行记录（含 inbox/outbox、release、任务、attempt、工具调用），删除旧提供方字段；V5 增加 Agent 提交对账状态。它们保留任务类型和工具定义。V6 仅追加约束、租约、审计重放计数与 release 工具 schema 快照，不清空数据；V7 为 capture context 的 MCP response schema 增加可空 meal notes。升级前须停止 HealthMind 并备份 `healthmind` schema。迁移发现多个活动 attempt、成功记录缺少 run provenance 或 production 工具定义晚于 release 时会中止并报告标识，须先人工核对，不会自动挑选、升级 schema 或删除记录。迁移不更改 NutriMemo、Kafka 消费位点或其他模块；旧事件不会自动重新消费。当前 HMC 的旧版本管理界面尚未适配 Agent release，本轮不修改 HMC。详见 [Agent 运行端契约](./agent-runtime.md)。
 
+餐食分析的 `MISSING_BEFORE_MEAL_IMAGE` 表示缺餐前照片，发布不可重试的永久失败事件；
+其余需要人工判断的识别结果仍走复核事件。
+
 ## 进一步阅读
 
 - [模块 AGENTS.md](../AGENTS.md)：AI 导航（任务 → 读什么、状态机与重试、MCP 双层授权、Agent 调用细节）。

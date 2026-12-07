@@ -21,6 +21,7 @@
 | 配置来源 | [`application.yaml`](./src/main/resources/application.yaml)；Nacos `NutriMemo_Application.yaml`（group `NUTRIMEMO_GROUP`） |
 | 迁移 | [`db/migration/`](./src/main/resources/db/migration/)：V1 建表，V2 启用 Kafka 投递，V3 保存分析报告，V4 保存共餐人数、整份营养与食用比例 |
 | 分量接口 | 采集人数、整份基准修正与批量比例调整见 [`openapi.yaml`](./openapi.yaml)；换算与汇总位于 `NutriRepository` |
+| 分量回写 | 单人估残、多人均分及人工修正保护见 `NutritionAnalysisResultService.applyCompleted` |
 | 契约 | [`openapi.yaml`](./openapi.yaml) v2.0.0；跨服务事件见 [../integration-contracts/AGENTS.md](../integration-contracts/AGENTS.md) |
 | Kafka 消费 | `enable-auto-commit: false`、`ack-mode: record`、消费组 `nutrimemo-analysis-result-v1` |
 | 持久层 | 主体是 [`persistence/NutriRepository.kt`](./src/main/kotlin/cn/esuny/nutrimemo/persistence/NutriRepository.kt)（JdbcTemplate 手写 SQL）；MyBatis-Plus 仅用于 ID/配置 |

@@ -45,6 +45,8 @@
 
 ## 任务 → 读什么
 
+餐前照缺失的永久失败映射见 `TaskExecutionService`；失败事件信封由 `MealTaskAdapter` 生成。
+
 | 你要做的事 | 先读 |
 |---|---|
 | 改任务状态机/重试 | [`domain/task/TaskModels.kt`](./src/main/kotlin/cn/esuny/healthmind/domain/task/TaskModels.kt) → [`infrastructure/database/TaskCommandRepository.kt`](./src/main/kotlin/cn/esuny/healthmind/infrastructure/database/TaskCommandRepository.kt) → [`application/service/TaskExecutionService.kt`](./src/main/kotlin/cn/esuny/healthmind/application/service/TaskExecutionService.kt) |
