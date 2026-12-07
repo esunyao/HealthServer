@@ -32,6 +32,10 @@ V4 将历史营养值回填为整份基准、历史比例设为 100%，并保留
 
 ## 接口范围
 
+采集提交支持 `dinersCount`（1–50，默认 1）。修正餐次 `PUT` 的 `nutrients` 是整份营养；
+详情将 `baseNutrients` 和实际摄入 `nutrients` 分别返回。`PATCH /v1/nutri/meals/{mealId}/portions`
+在同一事务内按菜品调整 0–300% 的食用比例，并刷新餐次和当日汇总。调整不改变整份基准。
+
 - `/v1/nutri/capture-policy`：读取采集限制。
 - `/v1/nutri/capture-sessions/**`：创建、查询、取消、上传确认、提交和重试采集会话（提交与重试返回 202，表示已进入异步分析）。
 - `/v1/nutri/meals/**`：查询、修改和删除餐次。

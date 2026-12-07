@@ -94,6 +94,14 @@ paths:
       operationId: listMeals
       parameters: [{ $ref: '#/components/parameters/DateFrom' }, { $ref: '#/components/parameters/DateTo' }, { $ref: '#/components/parameters/MealType' }, { $ref: '#/components/parameters/Keyword' }, { $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/PageSize' }]
       responses: { '200': { $ref: '#/components/responses/MealPage' } }
+  /v1/nutri/meals/{mealId}/portions:
+    parameters: [{ $ref: '#/components/parameters/MealId' }]
+    patch:
+      tags: [餐次历史]
+      operationId: patchMealPortions
+      summary: 从整份基准批量重算实际摄入与汇总
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/MealPortionsPatchRequest' } } } }
+      responses: { '200': { $ref: '#/components/responses/Meal' }, '400': { $ref: '#/components/responses/BadRequest' }, '404': { $ref: '#/components/responses/NotFound' } }
   /v1/nutri/meals/{mealId}:
     parameters: [{ $ref: '#/components/parameters/MealId' }]
     get:
@@ -188,7 +196,24 @@ components:
   schemas:
     MealType: { type: string, enum: [breakfast, lunch, dinner, snack, other] }
     CaptureSessionCreateRequest: { type: object, required: [timezone], properties: { timezone: { type: string, example: Asia/Shanghai } } }
-    CaptureSubmitRequest: { type: object, required: [mealType], properties: { mealType: { $ref: '#/components/schemas/MealType' }, notes: { type: [string, 'null'], maxLength: 1000 } } }
+    DinersCount: { type: integer, minimum: 1, maximum: 50 }
+    ConsumedRatio: { type: number, minimum: 0, maximum: 3 }
+    CaptureSubmitRequest: { type: object, required: [mealType], properties: { mealType: { $ref: '#/components/schemas/MealType' }, dinersCount: { $ref: '#/components/schemas/DinersCount', default: 1 }, notes: { type: [string, 'null'], maxLength: 1000 } } }
+    MealPortionsPatchRequest:
+      type: object
+      required: [items]
+      properties:
+        dinersCount: { $ref: '#/components/schemas/DinersCount' }
+        items:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [itemId, consumedRatio]
+            properties:
+              itemId: { type: string, description: 当前餐次内唯一的菜品雪花 ID }
+              consumedRatio: { $ref: '#/components/schemas/ConsumedRatio' }
+              isSoloPortion: { type: boolean }
     CapturePolicyView:
       type: object
       required: [maxImageCount, maxFileSizeBytes, allowedContentTypes, sessionExpiresInSeconds, maxDraftSessionCount, draftExpiresInSeconds]
@@ -233,7 +258,7 @@ components:
         total: { type: integer }
     CaptureImagePresignRequest: { type: object, required: [fileName, contentType, contentLength], properties: { fileName: { type: string }, contentType: { type: string, enum: [image/jpeg, image/png, image/webp] }, contentLength: { type: integer, maximum: 10485760 }, capturedAt: { type: [string, 'null'], format: date-time } } }
     NutrientInput: { type: object, required: [nutrientCode, amount], properties: { nutrientCode: { type: string }, amount: { type: number, minimum: 0 } } }
-    MealCorrectionItem: { type: object, required: [displayName, nutrients], properties: { itemId: { type: [string, 'null'], description: 雪花 ID，以字符串传输避免 JavaScript 精度丢失 }, displayName: { type: string }, estimatedWeightG: { type: [number, 'null'] }, notes: { type: [string, 'null'] }, nutrients: { type: array, items: { $ref: '#/components/schemas/NutrientInput' } } } }
+    MealCorrectionItem: { type: object, required: [displayName, nutrients], properties: { itemId: { type: [string, 'null'], description: 雪花 ID，以字符串传输避免 JavaScript 精度丢失 }, displayName: { type: string }, estimatedWeightG: { type: [number, 'null'] }, notes: { type: [string, 'null'] }, consumedRatio: { $ref: '#/components/schemas/ConsumedRatio', default: 1 }, isSoloPortion: { type: boolean, default: false }, nutrients: { type: array, description: 整份基准营养而非实际摄入, items: { $ref: '#/components/schemas/NutrientInput' } } } }
     MealMetadataPatchRequest: { type: object, properties: { mealType: { $ref: '#/components/schemas/MealType' }, consumedAt: { type: string, format: date-time }, timezone: { type: string }, notes: { type: [string, 'null'] } } }
     MealCorrectionRequest: { type: object, required: [mealType, consumedAt, timezone], properties: { mealType: { $ref: '#/components/schemas/MealType' }, consumedAt: { type: string, format: date-time }, timezone: { type: string }, notes: { type: [string, 'null'] }, items: { type: array, items: { $ref: '#/components/schemas/MealCorrectionItem' } } } }
     MealAnalysisStatus: { type: string, enum: [queued, analysing, needs_review, completed, failed] }
@@ -247,12 +272,19 @@ components:
         amount: { type: number, minimum: 0 }
     MealItem:
       type: object
-      required: [itemId, sequenceNo, displayName, dataSource, userCorrected, nutrients]
+      required: [itemId, sequenceNo, displayName, dataSource, userCorrected, nutrients, consumedRatio, ratioSource, isSoloPortion, baseNutrients]
       properties:
         itemId: { type: string }
         sequenceNo: { type: integer, minimum: 1 }
         displayName: { type: string, maxLength: 150 }
         estimatedWeightG: { type: [number, 'null'], exclusiveMinimum: 0 }
+        leftoverWeightG: { type: [number, 'null'], minimum: 0 }
+        consumedWeightG: { type: [number, 'null'], minimum: 0 }
+        aiConsumedRatio: { type: [number, 'null'], minimum: 0, maximum: 1 }
+        consumedRatio: { $ref: '#/components/schemas/ConsumedRatio' }
+        ratioSource: { type: string, enum: [default_full, diners_default, ai_before_after, user_adjusted] }
+        isSoloPortion: { type: boolean }
+        baseNutrients: { type: array, items: { $ref: '#/components/schemas/NutrientValue' } }
         confidence: { type: [number, 'null'], minimum: 0, maximum: 1 }
         dataSource: { type: string, enum: [ai, manual] }
         userCorrected: { type: boolean }
@@ -270,9 +302,11 @@ components:
         analyzedAt: { type: string, format: date-time }
     MealView:
       type: object
-      required: [mealId, captureSessionId, mealType, consumedAt, timezone, localDate, analysisStatus, items, nutrients, analysisReport, createdAt, updatedAt]
+      required: [mealId, captureSessionId, mealType, consumedAt, timezone, localDate, analysisStatus, items, nutrients, analysisReport, createdAt, updatedAt, dinersCount, portionBasis]
       properties:
         mealId: { type: string }
+        dinersCount: { $ref: '#/components/schemas/DinersCount' }
+        portionBasis: { type: string, enum: [before_only, before_after, manual] }
         captureSessionId: { type: string, format: uuid }
         mealType: { $ref: '#/components/schemas/MealType' }
         consumedAt: { type: string, format: date-time }

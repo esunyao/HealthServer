@@ -99,5 +99,6 @@ class PortionMigrationIntegrationTest {
         ).forEach { sql ->
             assertFailsWith<DataIntegrityViolationException> { jdbc.update(sql) }
         }
+        verifyMigratedMealPortions(jdbc)
     }
 }

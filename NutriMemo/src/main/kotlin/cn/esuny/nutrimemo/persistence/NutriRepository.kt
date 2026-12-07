@@ -5,6 +5,7 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.stereotype.Repository
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.sql.ResultSet
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -39,8 +40,8 @@ class NutriRepository(private val jdbc: JdbcTemplate) {
     private val nutrientMapper = RowMapper { rs: ResultSet, _: Int -> NutrientDefinition(rs.getLong("nutrient_id"), rs.getString("nutrient_code"), rs.getString("nutrient_name"), rs.getString("unit"), rs.getBoolean("active")) }
     private val sessionMapper = RowMapper { rs: ResultSet, _: Int -> CaptureSessionRecord(rs.getObject("capture_session_id", UUID::class.java), rs.getObject("user_id", UUID::class.java), rs.getObject("client_request_id", UUID::class.java), rs.getString("status"), rs.getString("timezone"), rs.getInt("max_image_count"), rs.getObject("expires_at", OffsetDateTime::class.java), rs.getObject("analysis_requested_at", OffsetDateTime::class.java), rs.getObject("created_at", OffsetDateTime::class.java), rs.getObject("updated_at", OffsetDateTime::class.java)) }
     private val imageMapper = RowMapper { rs: ResultSet, _: Int -> CaptureImageRecord(rs.getLong("image_id"), rs.getObject("capture_session_id", UUID::class.java), rs.getInt("slot_no"), rs.getString("bucket"), rs.getString("object_key"), rs.getString("content_type"), rs.getLong("content_length"), rs.getObject("captured_at", OffsetDateTime::class.java), rs.getString("status"), rs.getObject("confirmed_at", OffsetDateTime::class.java), rs.getObject("created_at", OffsetDateTime::class.java)) }
-    private val mealMapper = RowMapper { rs: ResultSet, _: Int -> MealRecord(rs.getLong("meal_id"), rs.getObject("capture_session_id", UUID::class.java), rs.getObject("user_id", UUID::class.java), rs.getString("meal_type"), rs.getObject("consumed_at", OffsetDateTime::class.java), rs.getString("timezone"), rs.getObject("local_date", LocalDate::class.java), rs.getString("notes"), rs.getString("analysis_status"), rs.getString("status"), rs.getObject("created_at", OffsetDateTime::class.java), rs.getObject("updated_at", OffsetDateTime::class.java)) }
-    private val itemMapper = RowMapper { rs: ResultSet, _: Int -> MealItemRecord(rs.getLong("item_id"), rs.getLong("meal_id"), rs.getInt("sequence_no"), rs.getString("display_name"), rs.getBigDecimal("estimated_weight_g"), rs.getBigDecimal("confidence"), rs.getString("data_source"), rs.getBoolean("user_corrected"), rs.getString("notes")) }
+    private val mealMapper = RowMapper { rs: ResultSet, _: Int -> MealRecord(rs.getLong("meal_id"), rs.getObject("capture_session_id", UUID::class.java), rs.getObject("user_id", UUID::class.java), rs.getString("meal_type"), rs.getObject("consumed_at", OffsetDateTime::class.java), rs.getString("timezone"), rs.getObject("local_date", LocalDate::class.java), rs.getString("notes"), rs.getString("analysis_status"), rs.getString("status"), rs.getObject("created_at", OffsetDateTime::class.java), rs.getObject("updated_at", OffsetDateTime::class.java), rs.getInt("diners_count"), rs.getString("portion_basis")) }
+    private val itemMapper = RowMapper { rs: ResultSet, _: Int -> MealItemRecord(rs.getLong("item_id"), rs.getLong("meal_id"), rs.getInt("sequence_no"), rs.getString("display_name"), rs.getBigDecimal("estimated_weight_g"), rs.getBigDecimal("confidence"), rs.getString("data_source"), rs.getBoolean("user_corrected"), rs.getString("notes"), rs.getBigDecimal("leftover_weight_g"), rs.getBigDecimal("ai_consumed_ratio"), rs.getBigDecimal("consumed_ratio"), rs.getBigDecimal("consumed_weight_g"), rs.getString("ratio_source"), rs.getBoolean("is_solo_portion")) }
     private val analysisReportMapper = RowMapper { rs: ResultSet, _: Int ->
         MealAnalysisReportRecord(
             rs.getLong("meal_id"),
@@ -104,7 +105,7 @@ class NutriRepository(private val jdbc: JdbcTemplate) {
     fun mealForUpdate(id: Long, userId: UUID) = jdbc.query("SELECT * FROM nutri.meal_records WHERE meal_id=? AND user_id=? FOR UPDATE", mealMapper, id, userId).firstOrNull()
     fun mealByCaptureSession(sessionId: UUID, userId: UUID) = jdbc.query("SELECT * FROM nutri.meal_records WHERE capture_session_id=? AND user_id=?", mealMapper, sessionId, userId).firstOrNull()
     fun earliestConfirmedImageTime(sessionId: UUID) = jdbc.queryForObject("SELECT MIN(captured_at) FROM nutri.meal_capture_images WHERE capture_session_id=? AND status='confirmed' AND captured_at IS NOT NULL", OffsetDateTime::class.java, sessionId)
-    fun insertMeal(value: MealRecord) = jdbc.update("INSERT INTO nutri.meal_records(meal_id,capture_session_id,user_id,meal_type,consumed_at,timezone,local_date,notes,analysis_status,status) VALUES(?,?,?,?,?,?,?,?,'queued','active')", value.mealId, value.captureSessionId, value.userId, value.mealType, value.consumedAt, value.timezone, value.localDate, value.notes)
+    fun insertMeal(value: MealRecord) = jdbc.update("INSERT INTO nutri.meal_records(meal_id,capture_session_id,user_id,meal_type,consumed_at,timezone,local_date,notes,diners_count,analysis_status,status) VALUES(?,?,?,?,?,?,?,?,?,'queued','active')", value.mealId, value.captureSessionId, value.userId, value.mealType, value.consumedAt, value.timezone, value.localDate, value.notes, value.dinersCount)
     fun listMeals(userId: UUID, from: LocalDate, to: LocalDate, type: String?, keyword: String?, offset: Int, limit: Int): List<MealRecord> {
         val filter = mealSearchFilter(userId, from, to, type, keyword)
         return jdbc.query("SELECT m.* FROM nutri.meal_records m WHERE ${filter.whereClause} ORDER BY m.consumed_at DESC OFFSET ? LIMIT ?", mealMapper, *(filter.parameters + listOf(offset, limit)).toTypedArray())
@@ -117,32 +118,50 @@ class NutriRepository(private val jdbc: JdbcTemplate) {
     fun updateMealAnalysisStatus(mealId: Long, userId: UUID, status: String) = jdbc.update("UPDATE nutri.meal_records SET analysis_status=? WHERE meal_id=? AND user_id=? AND status='active'", status, mealId, userId)
     fun deleteMeal(id: Long, userId: UUID) = jdbc.update("UPDATE nutri.meal_records SET status='deleted',deleted_at=NOW() WHERE meal_id=? AND user_id=? AND status='active'", id, userId)
     fun items(mealId: Long) = jdbc.query("SELECT * FROM nutri.meal_items WHERE meal_id=? ORDER BY sequence_no", itemMapper, mealId)
+    fun updatePortionBasis(mealId: Long, basis: String) = jdbc.update("UPDATE nutri.meal_records SET portion_basis=? WHERE meal_id=?", basis, mealId)
+    fun updateDiners(mealId: Long, count: Int) = jdbc.update("UPDATE nutri.meal_records SET diners_count=? WHERE meal_id=?", count, mealId)
+    fun updatePortion(mealId: Long, item: MealItemPortionPatch) {
+        val ratio = item.consumedRatio.setScale(4, RoundingMode.HALF_UP)
+        check(jdbc.update(
+            """UPDATE nutri.meal_items SET consumed_ratio=?, consumed_weight_g=round(estimated_weight_g * ?, 3),
+               is_solo_portion=coalesce(?, is_solo_portion), ratio_source='user_adjusted', user_corrected=true
+               WHERE item_id=? AND meal_id=?""", ratio, ratio, item.isSoloPortion, item.itemId, mealId,
+        ) == 1)
+        jdbc.update("UPDATE nutri.meal_item_nutrient_values SET amount=round(base_amount * ?, 6), user_corrected=true WHERE item_id=?", ratio, item.itemId)
+    }
+    fun baseNutrients(itemId: Long) = jdbc.query("SELECT nutrient_code_snapshot,nutrient_name_snapshot,unit_snapshot,base_amount FROM nutri.meal_item_nutrient_values WHERE item_id=? ORDER BY nutrient_code_snapshot", { rs, _ -> NutrientValue(rs.getString(1), rs.getString(2), rs.getString(3), rs.getBigDecimal(4)) }, itemId)
     fun itemNutrients(itemId: Long) = jdbc.query("SELECT nutrient_code_snapshot,nutrient_name_snapshot,unit_snapshot,amount FROM nutri.meal_item_nutrient_values WHERE item_id=? ORDER BY nutrient_code_snapshot", { rs, _ -> NutrientValue(rs.getString(1), rs.getString(2), rs.getString(3), rs.getBigDecimal(4)) }, itemId)
     fun mealNutrients(mealId: Long) = jdbc.query("SELECT nutrient_code_snapshot,nutrient_name_snapshot,unit_snapshot,total_amount FROM nutri.meal_nutrition_values WHERE meal_id=? ORDER BY nutrient_code_snapshot", { rs, _ -> NutrientValue(rs.getString(1), rs.getString(2), rs.getString(3), rs.getBigDecimal(4)) }, mealId)
     fun analysisReport(mealId: Long) = jdbc.query("SELECT * FROM nutri.meal_analysis_reports WHERE meal_id=?", analysisReportMapper, mealId).firstOrNull()
     fun replaceItems(mealId: Long, items: List<MealItemRecord>, values: Map<Long, List<Pair<NutrientDefinition, BigDecimal>>>) {
         jdbc.update("DELETE FROM nutri.meal_items WHERE meal_id=?", mealId)
         items.forEach { item ->
-            jdbc.update("INSERT INTO nutri.meal_items(item_id,meal_id,sequence_no,display_name,estimated_weight_g,confidence,data_source,user_corrected,notes) VALUES(?,?,?,?,?,NULL,'manual',true,?)", item.itemId, mealId, item.sequenceNo, item.displayName, item.estimatedWeightG, item.notes)
-            values.getValue(item.itemId).forEach { (nutrient, amount) -> jdbc.update("INSERT INTO nutri.meal_item_nutrient_values(item_id,nutrient_id,nutrient_code_snapshot,nutrient_name_snapshot,unit_snapshot,amount,data_source,user_corrected) VALUES(?,?,?,?,?,?,'manual',true)", item.itemId, nutrient.nutrientId, nutrient.nutrientCode, nutrient.nutrientName, nutrient.unit, amount) }
-        }
-        jdbc.update("DELETE FROM nutri.meal_nutrition_values WHERE meal_id=?", mealId)
-        jdbc.update("INSERT INTO nutri.meal_nutrition_values(meal_id,nutrient_id,nutrient_code_snapshot,nutrient_name_snapshot,unit_snapshot,total_amount) SELECT ?,v.nutrient_id,v.nutrient_code_snapshot,v.nutrient_name_snapshot,v.unit_snapshot,SUM(v.amount) FROM nutri.meal_item_nutrient_values v JOIN nutri.meal_items i ON i.item_id=v.item_id WHERE i.meal_id=? GROUP BY v.nutrient_id,v.nutrient_code_snapshot,v.nutrient_name_snapshot,v.unit_snapshot", mealId, mealId)
-    }
-    fun replaceAiItems(mealId: Long, items: List<MealItemRecord>, values: Map<Long, List<Pair<NutrientDefinition, BigDecimal>>>) {
-        jdbc.update("DELETE FROM nutri.meal_items WHERE meal_id=?", mealId)
-        items.forEach { item ->
+            val ratio = item.consumedRatio.setScale(4, RoundingMode.HALF_UP)
+            val weight = item.estimatedWeightG?.setScale(3, RoundingMode.HALF_UP)
             jdbc.update(
-                "INSERT INTO nutri.meal_items(item_id,meal_id,sequence_no,display_name,estimated_weight_g,confidence,data_source,user_corrected,notes) VALUES(?,?,?,?,?,?,'ai',false,NULL)",
-                item.itemId, mealId, item.sequenceNo, item.displayName, item.estimatedWeightG, item.confidence,
+                """INSERT INTO nutri.meal_items(item_id,meal_id,sequence_no,display_name,estimated_weight_g,confidence,
+                   data_source,user_corrected,notes,consumed_ratio,consumed_weight_g,ratio_source,is_solo_portion,
+                   leftover_weight_g,ai_consumed_ratio) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                item.itemId, mealId, item.sequenceNo, item.displayName, weight, item.confidence, item.dataSource,
+                item.userCorrected, item.notes, ratio, weight?.multiply(ratio), item.ratioSource, item.isSoloPortion,
+                item.leftoverWeightG, item.aiConsumedRatio,
             )
             values.getValue(item.itemId).forEach { (nutrient, amount) ->
+                val base = amount.setScale(6, RoundingMode.HALF_UP)
                 jdbc.update(
-                    "INSERT INTO nutri.meal_item_nutrient_values(item_id,nutrient_id,nutrient_code_snapshot,nutrient_name_snapshot,unit_snapshot,amount,data_source,user_corrected) VALUES(?,?,?,?,?,?,'ai',false)",
-                    item.itemId, nutrient.nutrientId, nutrient.nutrientCode, nutrient.nutrientName, nutrient.unit, amount,
+                    """INSERT INTO nutri.meal_item_nutrient_values(item_id,nutrient_id,nutrient_code_snapshot,nutrient_name_snapshot,
+                       unit_snapshot,base_amount,amount,data_source,user_corrected) VALUES(?,?,?,?,?,?,?,?,?)""",
+                    item.itemId, nutrient.nutrientId, nutrient.nutrientCode, nutrient.nutrientName, nutrient.unit, base,
+                    base * ratio, item.dataSource, item.userCorrected,
                 )
             }
         }
+        recalculateMeal(mealId)
+    }
+    fun replaceAiItems(mealId: Long, items: List<MealItemRecord>, values: Map<Long, List<Pair<NutrientDefinition, BigDecimal>>>) =
+        replaceItems(mealId, items, values)
+
+    fun recalculateMeal(mealId: Long) {
         jdbc.update("DELETE FROM nutri.meal_nutrition_values WHERE meal_id=?", mealId)
         jdbc.update("INSERT INTO nutri.meal_nutrition_values(meal_id,nutrient_id,nutrient_code_snapshot,nutrient_name_snapshot,unit_snapshot,total_amount) SELECT ?,v.nutrient_id,v.nutrient_code_snapshot,v.nutrient_name_snapshot,v.unit_snapshot,SUM(v.amount) FROM nutri.meal_item_nutrient_values v JOIN nutri.meal_items i ON i.item_id=v.item_id WHERE i.meal_id=? GROUP BY v.nutrient_id,v.nutrient_code_snapshot,v.nutrient_name_snapshot,v.unit_snapshot", mealId, mealId)
     }

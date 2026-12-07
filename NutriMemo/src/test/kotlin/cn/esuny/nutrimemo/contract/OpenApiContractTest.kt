@@ -21,6 +21,10 @@ class OpenApiContractTest {
             "/retry:",
             "/v1/nutri/meals:",
             "MealCorrectionRequest",
+            "/v1/nutri/meals/{mealId}/portions:",
+            "baseNutrients:",
+            "dinersCount:",
+            "ratioSource:",
             "MealMetadataPatchRequest",
             "X-Idempotency-Key",
         ).forEach { assertContains(text, it) }

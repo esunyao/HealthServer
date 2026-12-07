@@ -118,7 +118,8 @@ class NutriService(
         val notes = request.notes?.trim()?.ifBlank { null }
         val mealId = ids.nextId()
         val meal = MealRecord(mealId, session.captureSessionId, user.userId, request.mealType, consumedAt, session.timezone, consumedAt.atZoneSameInstant(ZoneId.of(session.timezone)).toLocalDate(), notes, "queued", "active", OffsetDateTime.now(), OffsetDateTime.now())
-        repository.insertMeal(meal)
+        if (request.dinersCount !in 1..50) bad("共餐人数须为 1 至 50")
+        repository.insertMeal(meal.copy(dinersCount = request.dinersCount))
         repository.updateSessionStatus(sessionId, user.userId, "ready_for_analysis", true)
         val eventId = UUID.randomUUID()
         repository.insertOutbox(eventId, sessionId, mealId, user.userId, MDC.get("traceId") ?: eventId.toString())
@@ -174,6 +175,28 @@ class NutriService(
     }
 
     @Transactional
+    fun patchMealPortions(user: AuthenticatedUser, id: Long, request: MealPortionsPatchRequest): MealView {
+        val current = repository.mealForUpdate(id, user.userId)?.takeIf { it.status == "active" } ?: notFound()
+        if (request.dinersCount != null && request.dinersCount !in 1..50) bad("共餐人数须为 1 至 50")
+        if (request.items.isEmpty() && request.dinersCount == null) bad("请选择需要调整的菜品或共餐人数")
+        val owned = repository.items(id).map { it.itemId }.toSet()
+        val seen = mutableSetOf<Long>()
+        request.items.forEach {
+            if (it.itemId !in owned || !seen.add(it.itemId)) bad("菜品重复或不属于当前餐次")
+            validateRatio(it.consumedRatio)
+        }
+        request.dinersCount?.let { repository.updateDiners(id, it) }
+        request.items.forEach { repository.updatePortion(id, it) }
+        repository.recalculateMeal(id)
+        repository.recalculateDaily(user.userId, current.localDate, ids.nextId())
+        return meal(user, id)
+    }
+
+    private fun validateRatio(value: BigDecimal) {
+        if (value.signum() < 0 || value > BigDecimal("3")) bad("食用比例须在 0% 至 300% 之间")
+    }
+
+    @Transactional
     fun replaceMeal(user: AuthenticatedUser, id: Long, request: MealCorrectionRequest): MealView {
         val current = repository.mealForUpdate(id, user.userId)?.takeIf { it.status == "active" } ?: notFound()
         validMealType(request.mealType); validateTimezone(request.timezone)
@@ -182,6 +205,7 @@ class NutriService(
         val requestItemIds = request.items.mapNotNull { it.itemId }
         if (requestItemIds.size != requestItemIds.toSet().size || requestItemIds.any { it !in existingItemIds }) bad("餐食条目不属于当前餐次")
         request.items.forEach { item ->
+            validateRatio(item.consumedRatio)
             val itemCodes = item.nutrients.map { it.nutrientCode.trim().uppercase() }
             if (itemCodes.size != itemCodes.toSet().size) bad("同一条目中的营养素编码不能重复")
         }
@@ -191,7 +215,12 @@ class NutriService(
         val localDate = request.consumedAt.atZoneSameInstant(ZoneId.of(request.timezone)).toLocalDate()
         val updated = current.copy(mealType = request.mealType, consumedAt = request.consumedAt, timezone = request.timezone.trim(), localDate = localDate, notes = request.notes?.trim()?.ifBlank { null }, analysisStatus = if (request.items.isNotEmpty()) "completed" else current.analysisStatus)
         repository.updateMeal(updated)
-        val items = request.items.mapIndexed { index, item -> MealItemRecord(item.itemId ?: ids.nextId(), id, index + 1, item.displayName.trim(), item.estimatedWeightG, null, "manual", true, item.notes?.trim()?.ifBlank { null }) }
+        repository.updatePortionBasis(id, "manual")
+        val items = request.items.mapIndexed { index, item ->
+            MealItemRecord(item.itemId ?: ids.nextId(), id, index + 1, item.displayName.trim(), item.estimatedWeightG,
+                null, "manual", true, item.notes?.trim()?.ifBlank { null }, consumedRatio = item.consumedRatio,
+                ratioSource = "user_adjusted", isSoloPortion = item.isSoloPortion)
+        }
         val values = items.zip(request.items).associate { (item, input) -> item.itemId to input.nutrients.map { nutrient -> definitions.getValue(nutrient.nutrientCode.trim().uppercase()) to nutrient.amount } }
         repository.replaceItems(id, items, values)
         repository.recalculateDaily(user.userId, current.localDate, ids.nextId())
@@ -245,6 +274,8 @@ class NutriService(
             MealItemView(
                 item.itemId.toString(), item.sequenceNo, item.displayName, item.estimatedWeightG, item.confidence,
                 item.dataSource, item.userCorrected, item.notes, repository.itemNutrients(item.itemId),
+                item.leftoverWeightG, item.aiConsumedRatio, item.consumedRatio, item.consumedWeightG,
+                item.ratioSource, item.isSoloPortion, repository.baseNutrients(item.itemId),
             )
         }
         val report = repository.analysisReport(value.mealId)?.let {
@@ -255,7 +286,7 @@ class NutriService(
         return MealView(
             value.mealId.toString(), value.captureSessionId, value.mealType, value.consumedAt, value.timezone,
             value.localDate, value.notes, value.analysisStatus, items, repository.mealNutrients(value.mealId),
-            report, value.createdAt, value.updatedAt,
+            report, value.createdAt, value.updatedAt, value.dinersCount, value.portionBasis,
         )
     }
     private fun daily(userId: UUID, date: LocalDate): DailySummaryView { val rows = repository.summaryRows(userId, date); if (rows.isEmpty()) return DailySummaryView(date, 0, emptyList(), emptyList(), OffsetDateTime.now()); val nutrients = rows.filter { it[2] != null }.map { NutrientValue(it[2] as String, it[3] as String, it[4] as String, it[5] as BigDecimal) }; val breakdown = repository.breakdownRows(userId, date).groupBy { it[0] as String }.map { (type, values) -> DailyMealBreakdown(type, values.first()[1] as Int, values.map { NutrientValue(it[2] as String, it[3] as String, it[4] as String, it[5] as BigDecimal) }) }; return DailySummaryView(date, rows.first()[0] as Int, nutrients, breakdown, rows.first()[1] as OffsetDateTime) }

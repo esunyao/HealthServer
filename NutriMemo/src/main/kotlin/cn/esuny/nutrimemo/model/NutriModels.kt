@@ -17,6 +17,16 @@ data class CaptureSessionCreateRequest(@field:NotBlank @field:Size(max = 64) val
 data class CaptureSubmitRequest(
     @field:NotBlank val mealType: String,
     @field:Size(max = 1000) val notes: String? = null,
+    @field:DecimalMin("1") @field:DecimalMax("50") val dinersCount: Int = 1,
+)
+data class MealItemPortionPatch(
+    val itemId: Long,
+    @field:DecimalMin("0") @field:DecimalMax("3") val consumedRatio: BigDecimal,
+    val isSoloPortion: Boolean? = null,
+)
+data class MealPortionsPatchRequest(
+    @field:DecimalMin("1") @field:DecimalMax("50") val dinersCount: Int? = null,
+    @field:Valid @field:Size(max = 100) val items: List<MealItemPortionPatch>,
 )
 data class CaptureImagePresignRequest(
     @field:NotBlank @field:Size(max = 255) val fileName: String,
@@ -30,7 +40,9 @@ data class MealCorrectionItemInput(
     @field:NotBlank @field:Size(max = 150) val displayName: String,
     @field:DecimalMin("0.001") @field:DecimalMax("100000") val estimatedWeightG: BigDecimal? = null,
     @field:Size(max = 500) val notes: String? = null,
-    @field:NotEmpty @field:Size(max = 100) val nutrients: List<@Valid MealNutrientInput>
+    @field:NotEmpty @field:Size(max = 100) val nutrients: List<@Valid MealNutrientInput>,
+    @field:DecimalMin("0") @field:DecimalMax("3") val consumedRatio: BigDecimal = BigDecimal.ONE,
+    val isSoloPortion: Boolean = false,
 )
 data class MealCorrectionRequest(
     @field:NotBlank val mealType: String,
@@ -71,7 +83,9 @@ data class CaptureImageView(
 data class CaptureSessionView(val captureSessionId: UUID, val status: String, val timezone: String, val maxImageCount: Int, val expiresAt: OffsetDateTime, val analysisRequestedAt: OffsetDateTime?, val images: List<CaptureImageView>, val createdAt: OffsetDateTime, val updatedAt: OffsetDateTime)
 data class CaptureDraftSummaryView(val captureSessionId: UUID, val status: String, val confirmedImageCount: Int, val maxImageCount: Int, val expiresAt: OffsetDateTime, val createdAt: OffsetDateTime, val updatedAt: OffsetDateTime, val images: List<CaptureImageView>)
 data class CaptureDraftPage(val items: List<CaptureDraftSummaryView>, val total: Int)
-data class MealItemView(val itemId: String, val sequenceNo: Int, val displayName: String, val estimatedWeightG: BigDecimal?, val confidence: BigDecimal?, val dataSource: String, val userCorrected: Boolean, val notes: String?, val nutrients: List<NutrientValue>)
+data class MealItemView(val itemId: String, val sequenceNo: Int, val displayName: String, val estimatedWeightG: BigDecimal?, val confidence: BigDecimal?, val dataSource: String, val userCorrected: Boolean, val notes: String?, val nutrients: List<NutrientValue>,
+    val leftoverWeightG: BigDecimal?, val aiConsumedRatio: BigDecimal?, val consumedRatio: BigDecimal,
+    val consumedWeightG: BigDecimal?, val ratioSource: String, val isSoloPortion: Boolean, val baseNutrients: List<NutrientValue>)
 data class MealAnalysisReportView(
     val status: String,
     val overallConfidence: BigDecimal?,
@@ -80,7 +94,7 @@ data class MealAnalysisReportView(
     val reasonMessage: String?,
     val analyzedAt: OffsetDateTime,
 )
-data class MealView(val mealId: String, val captureSessionId: UUID, val mealType: String, val consumedAt: OffsetDateTime, val timezone: String, val localDate: LocalDate, val notes: String?, val analysisStatus: String, val items: List<MealItemView>, val nutrients: List<NutrientValue>, val analysisReport: MealAnalysisReportView?, val createdAt: OffsetDateTime, val updatedAt: OffsetDateTime)
+data class MealView(val mealId: String, val captureSessionId: UUID, val mealType: String, val consumedAt: OffsetDateTime, val timezone: String, val localDate: LocalDate, val notes: String?, val analysisStatus: String, val items: List<MealItemView>, val nutrients: List<NutrientValue>, val analysisReport: MealAnalysisReportView?, val createdAt: OffsetDateTime, val updatedAt: OffsetDateTime, val dinersCount: Int, val portionBasis: String)
 data class MealHistoryItemView(val mealId: String, val mealType: String, val consumedAt: OffsetDateTime, val localDate: LocalDate, val notes: String?, val analysisStatus: String, val nutrients: List<NutrientValue>)
 data class CaptureSubmissionView(val captureSession: CaptureSessionView, val meal: MealView)
 data class PageResult<T>(val items: List<T>, val page: Int, val pageSize: Int, val total: Long)
@@ -103,5 +117,8 @@ data class MealAnalysisReportRecord(
     val analyzedAt: OffsetDateTime,
 )
 data class CaptureImageRecord(val imageId: Long, val captureSessionId: UUID, val slotNo: Int, val bucket: String, val objectKey: String, val contentType: String, val contentLength: Long, val capturedAt: OffsetDateTime?, val status: String, val confirmedAt: OffsetDateTime?, val createdAt: OffsetDateTime)
-data class MealRecord(val mealId: Long, val captureSessionId: UUID, val userId: UUID, val mealType: String, val consumedAt: OffsetDateTime, val timezone: String, val localDate: LocalDate, val notes: String?, val analysisStatus: String, val status: String, val createdAt: OffsetDateTime, val updatedAt: OffsetDateTime)
-data class MealItemRecord(val itemId: Long, val mealId: Long, val sequenceNo: Int, val displayName: String, val estimatedWeightG: BigDecimal?, val confidence: BigDecimal?, val dataSource: String, val userCorrected: Boolean, val notes: String?)
+data class MealRecord(val mealId: Long, val captureSessionId: UUID, val userId: UUID, val mealType: String, val consumedAt: OffsetDateTime, val timezone: String, val localDate: LocalDate, val notes: String?, val analysisStatus: String, val status: String, val createdAt: OffsetDateTime, val updatedAt: OffsetDateTime, val dinersCount: Int = 1, val portionBasis: String = "before_only")
+data class MealItemRecord(val itemId: Long, val mealId: Long, val sequenceNo: Int, val displayName: String, val estimatedWeightG: BigDecimal?, val confidence: BigDecimal?, val dataSource: String, val userCorrected: Boolean, val notes: String?,
+    val leftoverWeightG: BigDecimal? = null, val aiConsumedRatio: BigDecimal? = null,
+    val consumedRatio: BigDecimal = BigDecimal.ONE, val consumedWeightG: BigDecimal? = null,
+    val ratioSource: String = "default_full", val isSoloPortion: Boolean = false)
