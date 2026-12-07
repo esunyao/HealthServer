@@ -37,6 +37,7 @@ class NutritionAnalysisResultServiceTest {
     @BeforeEach
     fun setUp() {
         every { inbox.lockMeal(SESSION_UUID, 42) } returns meal
+        every { inbox.latestRequest(SESSION_UUID) } returns null
         every { inbox.startInbox(any(), any(), any()) } returns true
         every { inbox.hasManualOrCorrectedItems(42) } returns false
     }
@@ -128,6 +129,15 @@ class NutritionAnalysisResultServiceTest {
         assertEquals("The model run failed", report.captured.reasonMessage)
         verify(exactly = 1) { inbox.markFailed(meal) }
         verify(exactly = 0) { inbox.markNeedsReview(any()) }
+    }
+
+    @Test
+    fun `late full result from a supplement cannot finalize a later legacy retry`() {
+        every { inbox.latestRequest(SESSION_UUID) } returns NutritionResultRepository.CaptureRequest("legacy-retry", null)
+        service.process(failedEvent())
+        verify { inbox.completeInbox(UUID.fromString(EVENT_ID)) }
+        verify(exactly = 0) { inbox.saveReport(any()) }
+        verify(exactly = 0) { inbox.markFailed(any()) }
     }
 
     @Test

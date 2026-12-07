@@ -58,4 +58,5 @@ internal fun verifyMigratedMealPortions(jdbc: JdbcTemplate) {
         MealCorrectionRequest("lunch", original.consumedAt, "UTC", items = emptyList())) }!!
     assertTrue(cleared.items.isEmpty())
     assertTrue(NutritionResultRepository(jdbc).hasManualOrCorrectedItems(1))
+    verifyPortionResultWriteback(jdbc)
 }

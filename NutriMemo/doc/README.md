@@ -76,10 +76,15 @@ AI 回写时一人餐可用餐后估残，多人餐仅按人数均分，整桌�
 `analysisStatus` 和 `analysisReport`；报告保存总体置信度、结果版本、复核/失败原因及分析时间，
 不生成健康建议或来源引用。
 
-completed、failed、review-required 是三种不同结果。`needs_review` 与一般的 `failed` 允许显式
+全量分析区分 completed、failed、review-required 三种结果。`needs_review` 与一般的 `failed` 允许显式
 retry；缺少餐前照时不能重试同一组图片，需在原餐次补充并确认餐前照后调用 `reanalyze`。无法解析的结果信封进入
-`nutrition-analysis-result-dlt`，可解析的非法结果必须落 failed 报告，不能永久停留 analysing。
+`nutrition-analysis-result-dlt`；可定位到当前全量分析的非法结果记录失败原因。
 不可恢复事件立即进入 DLT；数据库等普通异常先按 Spring Kafka 错误处理器有限重试。
+
+延伸成功单独消费 `nutrition-portion-refinement-completed`；延伸失败沿用失败事件并携带
+`analysis_mode=portion_refinement`。结果须匹配当前请求、餐次及图片/菜品归属。服务端从整份克重
+和剩余克重重算建议，仅对未手调的一人餐自动更新实际摄入和汇总；多人餐或手调菜只更新建议。
+没有餐后照或本轮失败时保留原报告、整份基准和实际摄入，仅结束本轮延伸任务。
 
 capture-context 的 `notes` 只为新工具 Schema 返回。HealthMind 固定 release 发送
 `include_meal_notes=true` 时才包含非空备注；旧 v1.0 release 保持原响应形状，避免破坏已冻结的

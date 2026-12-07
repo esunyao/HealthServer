@@ -14,4 +14,10 @@ class NutritionAnalysisResultListener(private val service: NutritionAnalysisResu
         groupId = "\${nutri.integration.consumer-group}",
     )
     fun receive(raw: String) = service.process(raw)
+
+    @KafkaListener(
+        topics = ["\${nutri.integration.portion-refinement-completed-destination}"],
+        groupId = "\${nutri.integration.consumer-group}",
+    )
+    fun receiveRefinement(raw: String) = service.processRefinement(raw)
 }

@@ -1,5 +1,6 @@
 package cn.esuny.nutrimemo.integration
 
+import cn.esuny.contracts.integration.v1.AnalysisModes
 import cn.esuny.contracts.integration.v1.NutritionEventTypes
 import cn.esuny.nutrimemo.model.MealAnalysisReportRecord
 import cn.esuny.nutrimemo.model.MealItemRecord
@@ -26,7 +27,12 @@ class NutritionAnalysisResultService(
     private val json: CanonicalEventJson,
 ) {
     @Transactional(noRollbackFor = [UnrecoverableResultEventException::class])
-    fun process(raw: String) {
+    fun process(raw: String) = consume(raw, refinementTopic = false)
+
+    @Transactional(noRollbackFor = [UnrecoverableResultEventException::class])
+    fun processRefinement(raw: String) = consume(raw, refinementTopic = true)
+
+    private fun consume(raw: String, refinementTopic: Boolean) {
         var eventId: UUID? = null
         var eventType: String? = null
         var meal: NutritionResultRepository.ResultMeal? = null
@@ -53,7 +59,7 @@ class NutritionAnalysisResultService(
 
             val payload = parsedRoot.path("payload")
             val captureSessionId = parseUuid(payload, "capture_session_id", "INVALID_CAPTURE_SESSION_ID")
-            val mealId = payload.path("meal_id").asLong()
+            val mealId = payload.path("meal_id").takeIf { it.isIntegralNumber && it.canConvertToLong() }?.longValue() ?: 0L
             if (mealId <= 0) {
                 throw UnrecoverableResultEventException("INVALID_MEAL_ID", "Result event has an invalid meal_id")
             }
@@ -67,23 +73,36 @@ class NutritionAnalysisResultService(
             require(
                 eventType in setOf(
                     NutritionEventTypes.ANALYSIS_COMPLETED,
+                    NutritionEventTypes.PORTION_REFINEMENT_COMPLETED,
                     NutritionEventTypes.ANALYSIS_FAILED,
                     NutritionEventTypes.ANALYSIS_REVIEW_REQUIRED,
                 ),
             ) { "UNSUPPORTED_EVENT_TYPE" }
+            require(refinementTopic == (eventType == NutritionEventTypes.PORTION_REFINEMENT_COMPLETED)) { "RESULT_TOPIC_MISMATCH" }
             require(requiredText(parsedRoot, "producer") == "HealthMind") { "UNTRUSTED_EVENT_PRODUCER" }
             require(parsedRoot.path("aggregate_type").asString() == "meal") { "INVALID_AGGREGATE_TYPE" }
             require(parsedRoot.path("aggregate_id").asString() == lockedMeal.mealId.toString()) { "INVALID_MEAL_ID" }
             val subjectId = parseUuid(parsedRoot, "subject_id", "INVALID_SUBJECT_ID")
             require(lockedMeal.userId == subjectId) { "EVENT_SUBJECT_MISMATCH" }
-            val applied = when (eventType) {
-                NutritionEventTypes.ANALYSIS_COMPLETED -> applyCompleted(lockedMeal, acceptedEventId, taskId, occurredAt, payload)
-                NutritionEventTypes.ANALYSIS_FAILED -> applyFailed(lockedMeal, acceptedEventId, taskId, occurredAt, payload)
-                else -> applyReviewRequired(lockedMeal, acceptedEventId, taskId, occurredAt, payload)
+            val traceId = requiredText(parsedRoot, "trace_id")
+            val request = resultRepository.latestRequest(captureSessionId)
+            val mode = when (eventType) {
+                NutritionEventTypes.PORTION_REFINEMENT_COMPLETED -> AnalysisModes.REFINEMENT
+                NutritionEventTypes.ANALYSIS_FAILED -> AnalysisModes.effective(
+                    if (payload.has("analysis_mode")) requiredText(payload, "analysis_mode") else null,
+                )
+                else -> AnalysisModes.FULL
             }
-            if (!applied) {
-                resultRepository.completeInbox(acceptedEventId)
-                return
+            if (request?.mode != null && request.traceId == traceId) {
+                require(request.mode == mode) { "RESULT_MODE_MISMATCH" }
+            }
+            if (isCurrent(lockedMeal, request, traceId, mode)) {
+                when (eventType) {
+                    NutritionEventTypes.PORTION_REFINEMENT_COMPLETED -> applyRefinement(lockedMeal, payload)
+                    NutritionEventTypes.ANALYSIS_COMPLETED -> applyCompleted(lockedMeal, acceptedEventId, taskId, occurredAt, payload)
+                    NutritionEventTypes.ANALYSIS_FAILED -> applyFailed(lockedMeal, acceptedEventId, taskId, occurredAt, payload, mode)
+                    else -> applyReviewRequired(lockedMeal, acceptedEventId, taskId, occurredAt, payload)
+                }
             }
             resultRepository.completeInbox(acceptedEventId)
         } catch (exception: UnrecoverableResultEventException) {
@@ -93,6 +112,7 @@ class NutritionAnalysisResultService(
                 occurredAt = it.occurredAt
             }
             reject(
+                root = root, refinementTopic = refinementTopic,
                 raw = raw,
                 eventId = eventId,
                 eventType = eventType,
@@ -114,6 +134,7 @@ class NutritionAnalysisResultService(
                 occurredAt = it.occurredAt
             }
             reject(
+                root = root, refinementTopic = refinementTopic,
                 raw = raw,
                 eventId = eventId,
                 eventType = eventType,
@@ -130,6 +151,8 @@ class NutritionAnalysisResultService(
     }
 
     private fun reject(
+        root: JsonNode?,
+        refinementTopic: Boolean,
         raw: String,
         eventId: UUID?,
         eventType: String?,
@@ -143,15 +166,19 @@ class NutritionAnalysisResultService(
     ) {
         val normalizedCode = reasonCode.takeIf { it.matches(FAILURE_CODE) } ?: "RESULT_EVENT_REJECTED"
         val normalizedMessage = message.ifBlank { normalizedCode }.take(1000)
-        if (meal != null) {
-            applyInvalidResult(
-                meal = meal,
-                sourceEventId = eventId ?: syntheticEventId(payloadDigest),
-                taskId = taskId,
-                occurredAt = occurredAt,
-                reasonCode = normalizedCode,
-                message = normalizedMessage,
-            )
+        if (meal != null && root != null && root.path("producer").asString() == "HealthMind" &&
+            root.path("subject_id").asString() == meal.userId.toString() &&
+            root.path("aggregate_type").asString() == "meal" && root.path("aggregate_id").asString() == meal.mealId.toString()) {
+            val request = resultRepository.latestRequest(meal.captureSessionId)
+            val traceId = root.path("trace_id").asString()
+            val refinement = (request?.mode == AnalysisModes.REFINEMENT && request.traceId == traceId) ||
+                refinementTopic || eventType == NutritionEventTypes.PORTION_REFINEMENT_COMPLETED ||
+                root.path("payload").path("analysis_mode").asString() == AnalysisModes.REFINEMENT
+            if (refinement && isCurrent(meal, request, traceId, AnalysisModes.REFINEMENT)) {
+                resultRepository.finishRefinement(meal.mealId, "failed", normalizedMessage.take(500))
+            } else if (!refinement && meal.analysisStatus != "completed" && isCurrent(meal, request, traceId, AnalysisModes.FULL)) {
+                applyInvalidResult(meal, eventId ?: syntheticEventId(payloadDigest), taskId, occurredAt, normalizedCode, normalizedMessage)
+            }
         }
         if (inboxStarted && eventId != null) resultRepository.failInbox(eventId, normalizedMessage)
         resultRepository.recordDeadLetter(
@@ -165,6 +192,72 @@ class NutritionAnalysisResultService(
         )
     }
 
+    private fun isCurrent(
+        meal: NutritionResultRepository.ResultMeal,
+        request: NutritionResultRepository.CaptureRequest?,
+        traceId: String,
+        mode: String,
+    ): Boolean {
+        if (request != null && (request.traceId != traceId || AnalysisModes.effective(request.mode) != mode)) return false
+        return mode != AnalysisModes.REFINEMENT || (request?.mode == mode && meal.status == "active" &&
+            meal.analysisStatus == "completed" && meal.refinementStatus in setOf("queued", "analysing"))
+    }
+
+    private fun validatedStages(meal: NutritionResultRepository.ResultMeal, node: JsonNode): Map<Long, String> {
+        require(node.isArray && node.size() in 1..10) { "INVALID_IMAGE_STAGES" }
+        val stages = node.values().associate {
+            require(it.isObject && it.propertyNames().toSet() == setOf("image_id", "stage")) { "INVALID_IMAGE_STAGE_FIELDS" }
+            val stage = requiredText(it, "stage")
+            require(stage in setOf("before_meal", "after_meal", "unclear")) { "INVALID_IMAGE_STAGE" }
+            positiveId(it, "image_id") to stage
+        }
+        require(stages.size == node.size()) { "DUPLICATE_IMAGE_ID" }
+        require(resultRepository.lockConfirmedImageIds(meal.captureSessionId).containsAll(stages.keys)) { "UNKNOWN_IMAGE_ID" }
+        return stages
+    }
+
+    private fun applyRefinement(meal: NutritionResultRepository.ResultMeal, payload: JsonNode) {
+        require(payload.isObject && payload.propertyNames().toSet() == setOf("task_id", "capture_session_id", "meal_id",
+            "result_version", "overall_confidence", "no_after_meal_image_detected", "image_stages", "item_portions")) {
+            "INVALID_REFINEMENT_FIELDS"
+        }
+        positiveInt(payload, "result_version")
+        unitDecimal(payload, "overall_confidence")
+        val stages = validatedStages(meal, payload.path("image_stages"))
+        val noAfter = payload.path("no_after_meal_image_detected")
+        require(noAfter.isBoolean && noAfter.booleanValue() == ("after_meal" !in stages.values)) { "INVALID_NO_AFTER_FLAG" }
+        val portions = payload.path("item_portions")
+        require(portions.isArray && portions.size() <= 100 && (portions.size() == 0) == noAfter.booleanValue()) { "INVALID_ITEM_PORTIONS" }
+        val baselines = if (portions.size() > 0) resultRepository.lockPortionBaselines(meal.mealId) else emptyMap()
+        val updates = portions.values().map { entry ->
+            require(entry.isObject && entry.propertyNames().toSet() == setOf("item_id", "leftover_weight_grams",
+                "estimated_consumed_ratio", "confidence")) { "INVALID_REFINEMENT_ITEM_FIELDS" }
+            val id = positiveId(entry, "item_id")
+            val base = requireNotNull(baselines[id]) { "UNKNOWN_ITEM_ID" }
+            unitDecimal(entry, "confidence")
+            unitDecimal(entry, "estimated_consumed_ratio")
+            val leftover = decimal(entry, "leftover_weight_grams")
+            require(leftover.signum() >= 0 && leftover <= base.weight * BigDecimal("1.05")) { "INVALID_LEFTOVER_WEIGHT" }
+            val bounded = leftover.min(base.weight)
+            val ratio = (base.weight - bounded).divide(base.weight, 4, RoundingMode.HALF_UP)
+            PortionUpdate(id, bounded, ratio, meal.dinersCount == 1 && base.ratioSource != "user_adjusted")
+        }
+        require(updates.distinctBy { it.id }.size == updates.size) { "DUPLICATE_ITEM_ID" }
+        // Rejected input is audited without rollback, so finish validating every ID before the first business write.
+        resultRepository.updateStages(meal.captureSessionId, stages)
+        if (noAfter.booleanValue()) {
+            resultRepository.finishRefinement(meal.mealId, "failed", "未检测到餐后照片，原餐食记录保持不变")
+            return
+        }
+        updates.forEach { resultRepository.writePortion(meal.mealId, it.id, it.leftover, it.ratio, it.apply) }
+        val applied = updates.count { it.apply }
+        if (applied > 0) {
+            nutriRepository.recalculateMeal(meal.mealId)
+            nutriRepository.recalculateDaily(meal.userId, meal.localDate, ids.nextId())
+        }
+        resultRepository.finishRefinement(meal.mealId, "completed", "已更新 ${applied} 道菜的食用比例，另有 ${updates.size - applied} 道菜仅提供建议")
+    }
+
     private fun applyCompleted(
         meal: NutritionResultRepository.ResultMeal,
         eventId: UUID,
@@ -175,6 +268,7 @@ class NutritionAnalysisResultService(
         val resultVersion = positiveInt(payload, "result_version")
         val confidence = unitDecimal(payload, "overall_confidence")
         val inputs = parseItems(payload)
+        val stages = if (payload.has("image_stages")) validatedStages(meal, payload.path("image_stages")) else emptyMap()
         val basis = if (payload.hasNonNull("portion_basis")) requiredText(payload, "portion_basis")
             else if (inputs.any { it.leftover != null }) "before_after" else "before_only"
         require(basis in setOf("before_only", "before_after") &&
@@ -188,6 +282,7 @@ class NutritionAnalysisResultService(
             ),
         )
         if (!reportAccepted) return false
+        if (meal.status != "deleted" && stages.isNotEmpty()) resultRepository.updateStages(meal.captureSessionId, stages)
         val manual = resultRepository.hasManualOrCorrectedItems(meal.mealId)
         when (AiWritebackPolicy.decide(meal.status, manual)) {
             AiWritebackDecision.IGNORE_DELETED -> return true
@@ -222,6 +317,7 @@ class NutritionAnalysisResultService(
         taskId: UUID,
         occurredAt: OffsetDateTime,
         payload: JsonNode,
+        mode: String,
     ): Boolean {
         val reasonCode = reasonCode(payload, "error_code")
         val message = message(payload, "error_summary")
@@ -230,6 +326,10 @@ class NutritionAnalysisResultService(
         val retryable = payload.path("retryable")
         require(retryable.isBoolean && retryable.booleanValue() == (category in RETRYABLE_CATEGORIES)) {
             "INVALID_RETRYABLE"
+        }
+        if (mode == AnalysisModes.REFINEMENT) {
+            resultRepository.finishRefinement(meal.mealId, "failed", message)
+            return true
         }
         return applyTerminal(
             meal, eventId, taskId, occurredAt, "failed", reasonCode, message, resultRepository::markFailed,
@@ -327,8 +427,14 @@ class NutritionAnalysisResultService(
 
     private fun positiveInt(node: JsonNode, field: String): Int {
         val value = node.path(field)
-        require(value.isIntegralNumber && value.intValue() > 0) { "INVALID_$field" }
+        require(value.isIntegralNumber && value.canConvertToInt() && value.intValue() > 0) { "INVALID_$field" }
         return value.intValue()
+    }
+
+    private fun positiveId(node: JsonNode, field: String): Long {
+        val value = node.path(field)
+        require(value.isIntegralNumber && value.canConvertToLong() && value.longValue() > 0) { "INVALID_$field" }
+        return value.longValue()
     }
 
     private fun unitDecimal(node: JsonNode, field: String): BigDecimal {
@@ -353,7 +459,7 @@ class NutritionAnalysisResultService(
         .takeIf { it.length in 1..500 }
         ?: throw IllegalArgumentException("INVALID_$field")
 
-    private fun requiredText(node: JsonNode, field: String): String = node.path(field).asString().takeIf { it.isNotBlank() }
+    private fun requiredText(node: JsonNode, field: String): String = node.path(field).takeIf { it.isString }?.stringValue()?.takeIf { it.isNotBlank() }
         ?: throw IllegalArgumentException("MISSING_$field")
 
     private fun parseUuid(node: JsonNode, field: String, reason: String): UUID {
@@ -409,6 +515,8 @@ class NutritionAnalysisResultService(
         val nutrients: List<Pair<String, BigDecimal>>,
         val leftover: BigDecimal?,
     )
+
+    private data class PortionUpdate(val id: Long, val leftover: BigDecimal, val ratio: BigDecimal, val apply: Boolean)
 
     private data class RejectedMealContext(
         val meal: NutritionResultRepository.ResultMeal,

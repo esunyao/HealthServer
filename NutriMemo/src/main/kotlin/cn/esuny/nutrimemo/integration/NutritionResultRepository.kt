@@ -3,6 +3,7 @@ package cn.esuny.nutrimemo.integration
 import cn.esuny.nutrimemo.model.MealAnalysisReportRecord
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Repository
+import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.util.UUID
@@ -49,9 +50,8 @@ class NutritionResultRepository(private val jdbc: JdbcTemplate) {
 
     fun lockMeal(captureSessionId: UUID, mealId: Long): ResultMeal? = jdbc.query(
         """
-        SELECT meal_id,capture_session_id,user_id,local_date,analysis_status,status,diners_count
-          FROM nutri.meal_records
-         WHERE meal_id=? AND capture_session_id=? FOR UPDATE
+        SELECT meal_id,capture_session_id,user_id,local_date,analysis_status,status,diners_count,portion_refinement_status
+          FROM nutri.meal_records WHERE meal_id=? AND capture_session_id=? FOR UPDATE
         """.trimIndent(),
         { rs, _ ->
             ResultMeal(
@@ -62,10 +62,61 @@ class NutritionResultRepository(private val jdbc: JdbcTemplate) {
                 rs.getString("analysis_status"),
                 rs.getString("status"),
                 rs.getInt("diners_count"),
+                rs.getString("portion_refinement_status"),
             )
         },
         mealId, captureSessionId,
     ).singleOrNull()
+
+    // Read after obtaining the meal lock so a concurrent reanalysis cannot change the active round.
+    fun latestRequest(sessionId: UUID): CaptureRequest? = jdbc.query(
+        """
+        SELECT payload->>'trace_id', payload#>>'{payload,analysis_mode}'
+          FROM nutri.integration_outbox WHERE aggregate_id=? AND event_type='nutrition.capture.ready.v1'
+         ORDER BY created_at DESC,event_id DESC LIMIT 1
+        """.trimIndent(), { rs, _ -> CaptureRequest(rs.getString(1), rs.getString(2)) }, sessionId,
+    ).singleOrNull()
+
+    fun lockConfirmedImageIds(sessionId: UUID): Set<Long> = jdbc.query(
+        """SELECT image_id FROM nutri.meal_capture_images
+           WHERE capture_session_id=? AND status='confirmed' ORDER BY image_id FOR UPDATE""",
+        { rs, _ -> rs.getLong(1) }, sessionId,
+    ).toSet()
+
+    fun updateStages(sessionId: UUID, stages: Map<Long, String>) {
+        for ((id, stage) in stages) {
+            check(jdbc.update("""UPDATE nutri.meal_capture_images SET ai_detected_stage=?
+                WHERE capture_session_id=? AND image_id=? AND status='confirmed'""", stage, sessionId, id) == 1)
+        }
+    }
+
+    fun lockPortionBaselines(mealId: Long): Map<Long, PortionBaseline> = jdbc.query(
+        """
+        SELECT item_id,estimated_weight_g,ratio_source FROM nutri.meal_items
+         WHERE meal_id=? AND estimated_weight_g>0 ORDER BY item_id FOR UPDATE
+        """.trimIndent(),
+        { rs, _ -> rs.getLong(1) to PortionBaseline(rs.getBigDecimal(2), rs.getString(3)) }, mealId,
+    ).toMap()
+
+    fun writePortion(mealId: Long, itemId: Long, leftover: BigDecimal, ratio: BigDecimal, apply: Boolean) {
+        if (!apply) {
+            check(jdbc.update("""UPDATE nutri.meal_items SET leftover_weight_g=?, ai_consumed_ratio=?
+                WHERE meal_id=? AND item_id=?""", leftover, ratio, mealId, itemId) == 1)
+            return
+        }
+        check(jdbc.update("""
+            UPDATE nutri.meal_items SET leftover_weight_g=?,ai_consumed_ratio=?,consumed_ratio=?,
+                   consumed_weight_g=round(estimated_weight_g * ?,3),ratio_source='ai_before_after'
+             WHERE meal_id=? AND item_id=?
+        """.trimIndent(), leftover, ratio, ratio, ratio, mealId, itemId) == 1)
+        jdbc.update("UPDATE nutri.meal_item_nutrient_values SET amount=round(base_amount * ?,6) WHERE item_id=?", ratio, itemId)
+    }
+
+    fun finishRefinement(mealId: Long, status: String, message: String) {
+        check(jdbc.update("""UPDATE nutri.meal_records SET portion_refinement_status=?,portion_refinement_message=?
+            WHERE meal_id=? AND status='active' AND analysis_status='completed'
+            AND portion_refinement_status IN ('queued','analysing')""", status, message, mealId) == 1)
+    }
 
     fun hasManualOrCorrectedItems(mealId: Long): Boolean = jdbc.queryForObject(
         """
@@ -196,7 +247,10 @@ class NutritionResultRepository(private val jdbc: JdbcTemplate) {
         val analysisStatus: String,
         val status: String,
         val dinersCount: Int = 1,
+        val refinementStatus: String = "idle",
     )
 
+    data class CaptureRequest(val traceId: String, val mode: String?)
+    data class PortionBaseline(val weight: BigDecimal, val ratioSource: String)
     private data class ExistingInbox(val digest: String, val status: String)
 }

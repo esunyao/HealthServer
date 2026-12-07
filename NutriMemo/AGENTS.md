@@ -49,6 +49,7 @@
 | 改提交事务（meal+outbox） | `NutriService.kt` 提交段 + [`persistence/NutriRepository.kt`](./src/main/kotlin/cn/esuny/nutrimemo/persistence/NutriRepository.kt)`insertOutbox`（`jsonb_build_object` 构造事件） |
 | 改事件发布 | [`integration/NutriOutboxPublisher.kt`](./src/main/kotlin/cn/esuny/nutrimemo/integration/NutriOutboxPublisher.kt) + [../integration-contracts/AGENTS.md](../integration-contracts/AGENTS.md) |
 | 改结果回写 | [`integration/NutritionAnalysisResultService.kt`](./src/main/kotlin/cn/esuny/nutrimemo/integration/NutritionAnalysisResultService.kt) + [`integration/AiWritebackPolicy.kt`](./src/main/kotlin/cn/esuny/nutrimemo/integration/AiWritebackPolicy.kt) |
+| 改延伸分析结果 | 从 `NutritionAnalysisResultListener.receiveRefinement` 到 `applyRefinement`、`NutritionResultRepository.writePortion`；跨轮次隔离回归见 `SupplementRoundTripIntegrationTest` |
 | 改内部上下文接口 | [`internal/CaptureAnalysisContext.kt`](./src/main/kotlin/cn/esuny/nutrimemo/internal/CaptureAnalysisContext.kt) + `NutriInternalSecurityConfig.kt` |
 | 排查分析链路卡住 | [../HealthMindControl/doc/analysis-chain.md](../HealthMindControl/doc/analysis-chain.md) 的「故障定位顺序」 |
 | 改数据模型/表 | `db/migration/` 下迁移 + `persistence/NutriRepository.kt` + [`model/NutriModels.kt`](./src/main/kotlin/cn/esuny/nutrimemo/model/NutriModels.kt) |

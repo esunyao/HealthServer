@@ -72,6 +72,7 @@ nutri:
   integration:
     capture-ready-destination: ${NUTRIMEMO_CAPTURE_READY_DESTINATION:nutrition-capture-ready}
     analysis-completed-destination: ${NUTRIMEMO_ANALYSIS_COMPLETED_DESTINATION:nutrition-analysis-completed}
+    portion-refinement-completed-destination: ${NUTRIMEMO_PORTION_REFINEMENT_COMPLETED_DESTINATION:nutrition-portion-refinement-completed}
     analysis-failed-destination: ${NUTRIMEMO_ANALYSIS_FAILED_DESTINATION:nutrition-analysis-failed}
     analysis-review-required-destination: ${NUTRIMEMO_ANALYSIS_REVIEW_REQUIRED_DESTINATION:nutrition-analysis-review-required}
     analysis-result-dlt-destination: ${NUTRIMEMO_ANALYSIS_RESULT_DLT_DESTINATION:nutrition-analysis-result-dlt}
