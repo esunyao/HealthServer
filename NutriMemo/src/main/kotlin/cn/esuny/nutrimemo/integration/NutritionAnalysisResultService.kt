@@ -175,7 +175,7 @@ class NutritionAnalysisResultService(
         val resultVersion = positiveInt(payload, "result_version")
         val confidence = unitDecimal(payload, "overall_confidence")
         val inputs = parseItems(payload)
-        val basis = if (payload.has("portion_basis")) requiredText(payload, "portion_basis")
+        val basis = if (payload.hasNonNull("portion_basis")) requiredText(payload, "portion_basis")
             else if (inputs.any { it.leftover != null }) "before_after" else "before_only"
         require(basis in setOf("before_only", "before_after") &&
             (basis != "before_only" || inputs.none { it.leftover != null })) { "INVALID_PORTION_BASIS" }
@@ -318,10 +318,10 @@ class NutritionAnalysisResultService(
             code to value
         }
         require(nutrients.isNotEmpty() && nutrients.map { it.first }.toSet().size == nutrients.size) { "INVALID_NUTRIENTS_$index" }
-        val leftover = if (node.has("leftover_weight_grams")) decimal(node, "leftover_weight_grams").also {
+        val leftover = if (node.hasNonNull("leftover_weight_grams")) decimal(node, "leftover_weight_grams").also {
             require(it.signum() >= 0 && it <= weight * BigDecimal("1.05")) { "INVALID_LEFTOVER_WEIGHT" }
         }.min(weight) else null
-        if (node.has("estimated_consumed_ratio")) unitDecimal(node, "estimated_consumed_ratio")
+        if (node.hasNonNull("estimated_consumed_ratio")) unitDecimal(node, "estimated_consumed_ratio")
         return AiItem(name, weight, confidence, nutrients, leftover)
     }
 

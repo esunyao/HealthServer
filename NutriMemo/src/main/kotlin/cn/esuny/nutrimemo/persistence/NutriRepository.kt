@@ -143,7 +143,7 @@ class NutriRepository(private val jdbc: JdbcTemplate) {
                    data_source,user_corrected,notes,consumed_ratio,consumed_weight_g,ratio_source,is_solo_portion,
                    leftover_weight_g,ai_consumed_ratio) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 item.itemId, mealId, item.sequenceNo, item.displayName, weight, item.confidence, item.dataSource,
-                item.userCorrected, item.notes, ratio, weight?.multiply(ratio), item.ratioSource, item.isSoloPortion,
+                item.userCorrected, item.notes, ratio, weight?.multiply(ratio)?.setScale(3, RoundingMode.HALF_UP), item.ratioSource, item.isSoloPortion,
                 item.leftoverWeightG, item.aiConsumedRatio,
             )
             values.getValue(item.itemId).forEach { (nutrient, amount) ->
@@ -152,7 +152,7 @@ class NutriRepository(private val jdbc: JdbcTemplate) {
                     """INSERT INTO nutri.meal_item_nutrient_values(item_id,nutrient_id,nutrient_code_snapshot,nutrient_name_snapshot,
                        unit_snapshot,base_amount,amount,data_source,user_corrected) VALUES(?,?,?,?,?,?,?,?,?)""",
                     item.itemId, nutrient.nutrientId, nutrient.nutrientCode, nutrient.nutrientName, nutrient.unit, base,
-                    base * ratio, item.dataSource, item.userCorrected,
+                    (base * ratio).setScale(6, RoundingMode.HALF_UP), item.dataSource, item.userCorrected,
                 )
             }
         }

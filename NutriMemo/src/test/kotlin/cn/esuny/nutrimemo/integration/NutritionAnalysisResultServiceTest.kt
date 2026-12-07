@@ -102,6 +102,21 @@ class NutritionAnalysisResultServiceTest {
     }
 
     @Test
+    fun `explicit null portion fields are treated like absent optionals`() {
+        every { inbox.saveReport(any()) } returns true
+        every { nutri.nutrientsByCodes(any()) } returns listOf(NutrientDefinition(1001, "ENERGY_KCAL", "能量", "kcal", true))
+        val items = slot<List<cn.esuny.nutrimemo.model.MealItemRecord>>()
+        every { nutri.replaceAiItems(42, capture(items), any()) } returns Unit
+        service.process(completedEvent()
+            .replace("\"items\":", "\"portion_basis\":null,\"items\":")
+            .replace("\"weight_grams\":150", "\"weight_grams\":150,\"leftover_weight_grams\":null,\"estimated_consumed_ratio\":null"))
+        val item = items.captured.single()
+        assertEquals(null, item.leftoverWeightG)
+        assertEquals("default_full", item.ratioSource)
+        verify { nutri.updatePortionBasis(42, "before_only") }
+    }
+
+    @Test
     fun `failed event terminalizes an analysing meal and stores reason`() {
         val report = slot<MealAnalysisReportRecord>()
         every { inbox.saveReport(capture(report)) } returns true
