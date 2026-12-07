@@ -1,9 +1,14 @@
 package cn.esuny.healthmind.infrastructure.database
 
 import cn.esuny.healthmind.infrastructure.config.FlywayConfig
+import cn.esuny.healthmind.domain.task.TaskExecutionException
+import cn.esuny.healthmind.infrastructure.json.CanonicalJson
+import cn.esuny.healthmind.infrastructure.json.JsonSchemaService
 import org.springframework.jdbc.datasource.DriverManagerDataSource
+import tools.jackson.databind.ObjectMapper
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -83,6 +88,45 @@ class HealthMindMigrationScriptTest {
         assertTrue(notes.contains("updated_rows <> 1"))
         assertFalse(notes.contains("workflow_release_tools"))
         assertFalse(notes.contains("orion.nutrition_context.get"))
+    }
+
+    @Test
+    fun `V8 pins the canonical digest and validates the two capture response shapes offline`() {
+        val sql = requireNotNull(javaClass.getResource("/db/migration/V8__add_refinement_context_to_capture_context.sql")).readText()
+        val schema = sql.substringAfter("\$tool\$").substringBefore("\$tool\$")
+        val mapper = ObjectMapper()
+        val canonical = CanonicalJson(mapper)
+        assertTrue(sql.contains("response_schema_sha256 = '${canonical.sha256(canonical.parse(schema))}'"))
+        assertTrue(sql.contains("WHERE tool_code = 'nutrimemo.capture_context.get'"))
+        assertTrue(sql.contains("response_schema_version = '1.2'"))
+        assertTrue(sql.contains("GET DIAGNOSTICS updated_rows = ROW_COUNT"))
+        assertTrue(sql.contains("updated_rows <> 1"))
+        assertFalse(sql.contains("workflow_release"))
+        assertFalse(sql.contains("orion.nutrition_context.get"))
+
+        val validator = JsonSchemaService(canonical)
+        val image = mapOf("content_type" to "image/jpeg", "content_length" to 10, "url" to "https://example.invalid/image",
+            "expires_in_seconds" to 60, "image_id" to 4, "upload_round" to 1, "ai_detected_stage" to null)
+        val item = mapOf("item_id" to 7, "display_name" to "Rice", "serving_weight_g" to 62.5)
+        val full = mapOf("capture_session_id" to "00000000-0000-0000-0000-000000000001", "meal_id" to 1,
+            "meal_type" to "lunch", "consumed_at" to "2026-01-01T12:00:00Z", "timezone" to "UTC",
+            "image_urls" to listOf(image), "analysis_mode" to "full_analysis", "existing_items" to emptyList<Any>())
+        val refined = full + mapOf("analysis_mode" to "portion_refinement", "existing_items" to listOf(item))
+        fun validate(value: Map<String, Any>) = validator.validate(schema, canonical.parse(mapper.writeValueAsString(value)))
+        validate(full)
+        for (stage in listOf("before_meal", "after_meal", "unclear")) {
+            validate(refined + ("image_urls" to listOf(image + mapOf("upload_round" to 2, "ai_detected_stage" to stage))))
+        }
+        val invalidImages = listOf(image - "image_id", image - "ai_detected_stage", image + ("upload_round" to 0),
+            image + ("ai_detected_stage" to "unknown"), image + ("image_id" to "4"))
+        val invalidItems = listOf(item - "item_id", item + ("serving_weight_g" to 0), item + ("base_amount" to 1))
+        val invalid = listOf(full - "analysis_mode", full - "existing_items", full + ("analysis_mode" to "unknown"),
+            full + ("existing_items" to listOf(item)), refined + ("existing_items" to emptyList<Any>()),
+            full + ("image_urls" to List(11) { image }))
+        (invalid + invalidImages.map { full + ("image_urls" to listOf(it)) }
+            + invalidItems.map { refined + ("existing_items" to listOf(it)) }).forEach {
+            assertFailsWith<TaskExecutionException> { validate(it) }
+        }
     }
 
     @Test

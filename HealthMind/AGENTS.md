@@ -47,6 +47,8 @@
 
 餐前照缺失的永久失败映射见 `TaskExecutionService`；失败事件信封由 `MealTaskAdapter` 生成。
 输入契约被拒绝时的事务回写见 `TaskCommandRepository`；数据库回归见 `HealthMindV6IntegrityIntegrationTest`。
+分量延伸的 capture context v1.2 定义见 [V8 迁移](./src/main/resources/db/migration/V8__add_refinement_context_to_capture_context.sql)；
+契约与摘要离线检查见 `HealthMindMigrationScriptTest`，旧 Release 快照隔离回归见 `AgentReleaseRegistrationIntegrationTest`。
 
 | 你要做的事 | 先读 |
 |---|---|

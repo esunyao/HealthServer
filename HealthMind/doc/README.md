@@ -24,6 +24,11 @@ HealthMind 不拥有用户健康记录、餐食记录、图片、Prompt、知识
 | `nutrimemo.capture_context.get` | 读取已确认图片、餐次元数据与可空用户备注；备注能力按固定 release Schema 版本返回 |
 | `orion.nutrition_context.get` | 读取经授权的最小营养健康上下文 |
 
+V8 只把活动的采集响应契约升级为 v1.2：每张图片带 ID、上传批次与可空的 AI 阶段；
+`full_analysis` 的 `existing_items` 为空，`portion_refinement` 则提供至少一个带 ID、名称及正数整份克重的锁定菜品。
+已有 Release 的工具绑定与 Orion 定义不变。此迁移不实现运行时透传，也不登记或晋升 Release；
+应等上下文生产端和消费端均支持 v1.2 后再启用新绑定。
+
 工具调用以任务和 attempt 作为上下文；调用方不能自由指定用户、采集会话或餐次。工具仅返回当前任务授权范围内的数据。MCP `_meta.tool_call_id` 是稳定 UUID 幂等键：同键不同请求会拒绝，同键请求仍在处理时返回可重试的 in-progress，同键终态重试可重新读取只读上下文且不再占用调用额度。release 会快照工具的请求/响应 schema，运行时不读取后续修改的全局 schema。
 
 授权分两层：JWT 层校验 issuer、audience 与 Agent 调用方 `azp`，工具层再校验任务处于 running、release 已绑定该工具、scope 匹配且未超调用上限，并写入 `ai_tool_invocations` 审计。
