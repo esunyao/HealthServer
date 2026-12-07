@@ -45,6 +45,7 @@
 | 你要做的事 | 先读 |
 |---|---|
 | 改采集/上传流程 | [`service/NutriService.kt`](./src/main/kotlin/cn/esuny/nutrimemo/service/NutriService.kt) → [`controller/NutriController.kt`](./src/main/kotlin/cn/esuny/nutrimemo/controller/NutriController.kt) → [`openapi.yaml`](./openapi.yaml) |
+| 改餐次补图与分量延伸调度 | `NutriService.lockSupplement` / `reanalyzeMeal` → `NutriRepository.nextSupplementRound` / `insertOutbox` → `NutriOutboxPublisher`；请求与图片批次字段见 `openapi.yaml`，旧版及 v1.2 响应边界见 `CaptureAnalysisContext` |
 | 改提交事务（meal+outbox） | `NutriService.kt` 提交段 + [`persistence/NutriRepository.kt`](./src/main/kotlin/cn/esuny/nutrimemo/persistence/NutriRepository.kt)`insertOutbox`（`jsonb_build_object` 构造事件） |
 | 改事件发布 | [`integration/NutriOutboxPublisher.kt`](./src/main/kotlin/cn/esuny/nutrimemo/integration/NutriOutboxPublisher.kt) + [../integration-contracts/AGENTS.md](../integration-contracts/AGENTS.md) |
 | 改结果回写 | [`integration/NutritionAnalysisResultService.kt`](./src/main/kotlin/cn/esuny/nutrimemo/integration/NutritionAnalysisResultService.kt) + [`integration/AiWritebackPolicy.kt`](./src/main/kotlin/cn/esuny/nutrimemo/integration/AiWritebackPolicy.kt) |
@@ -59,7 +60,7 @@
 - **会话状态机**（V1 + V3 迁移）：`created → uploading → ready_for_analysis → analysing → completed / failed / needs_review / expired / cancelled`；`meal_records.analysis_status`：`queued → analysing → completed / failed / needs_review`。
 - **提交事务**：submit 要求至少 1 张 `confirmed` 图片；同一事务写 `meal_records(queued)` + `meal_capture_sessions(ready_for_analysis)` + `integration_outbox(pending)`，并重算日汇总。
 - **图片直传**：槽位 1–10（可复用 deleted 槽），对象键 `nutri/{userId}/capture/{sessionId}/{uuid}.{ext}`；presign 5 分钟、最大 10 MiB、jpeg/png/webp；confirm 用 `headObject` 校验类型与大小。
-- **Outbox 发布器**：1s 轮询 `FOR UPDATE SKIP LOCKED`，发布成功后联动把会话置 `analysing`；发布失败置 `failed` 并设置重试时间。`published` 只代表 Broker 收到，不代表 HealthMind 已消费。
+- **Outbox 发布器**：1s 轮询 `FOR UPDATE SKIP LOCKED`。全量请求发布后推进餐次与会话；分量延伸请求只推进延伸状态。发布失败会重试，`published` 只代表 Broker 收到，不代表 HealthMind 已消费。
 - **结果回写有保护策略**（`AiWritebackPolicy`）：餐食已删除→忽略；存在人工修正→保留人工值；否则应用 AI 结果。改动回写逻辑先读这个策略类。
 - **结构化报告**：`meal_analysis_reports` 保存最近终态的 overall confidence、result version、reason 与 event time；旧 `event_occurred_at` 不得覆盖新报告。公开 `MealView.analysisReport` 由此生成。
 - **Notes 兼容**：capture context request 的 `include_meal_notes` 只在固定 release 工具 Schema 为 v1.1 时由 HealthMind 设为 true；旧 v1.0 必须得到不含 notes 的原响应形状。

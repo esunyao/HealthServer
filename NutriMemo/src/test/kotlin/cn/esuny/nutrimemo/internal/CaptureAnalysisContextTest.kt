@@ -4,6 +4,7 @@ import cn.esuny.nutrimemo.config.OssProperties
 import cn.esuny.nutrimemo.model.CaptureImageRecord
 import cn.esuny.nutrimemo.model.CaptureSessionRecord
 import cn.esuny.nutrimemo.model.MealRecord
+import cn.esuny.nutrimemo.model.MealItemRecord
 import cn.esuny.nutrimemo.persistence.NutriRepository
 import com.fasterxml.jackson.annotation.JsonInclude
 import io.mockk.every
@@ -16,6 +17,11 @@ import java.net.URI
 import java.time.OffsetDateTime
 import java.util.UUID
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.test.assertFailsWith
+import org.springframework.web.server.ResponseStatusException
+import tools.jackson.databind.ObjectMapper
 
 class CaptureAnalysisContextTest {
     private val sessionId = UUID.fromString("33333333-3333-4333-8333-333333333333")
@@ -46,7 +52,33 @@ class CaptureAnalysisContextTest {
         assertEquals(JsonInclude.Include.NON_NULL, annotation.value)
     }
 
-    private fun responseFor(notes: String?, includeMealNotes: Boolean = true): CaptureAnalysisContextResponse {
+    @Test
+    fun `serialized image shape is frozen for legacy tools and v12 includes an explicit null stage`() {
+        val mapper = ObjectMapper()
+        fun json(mode: String?) = mapper.readTree(mapper.writeValueAsString(responseFor("notes", analysisMode = mode)))
+        val old = json(null)
+        assertFalse(old.has("analysis_mode") || old.has("existing_items"))
+        val legacyImage = old.path("image_urls").get(0)
+        assertEquals(setOf("content_type", "content_length", "captured_at", "url", "expires_in_seconds"), legacyImage.propertyNames().toSet())
+        val full = json("full_analysis")
+        assertEquals(0, full.path("existing_items").size())
+        val image = full.path("image_urls").get(0)
+        assertEquals(1, image.path("image_id").asInt())
+        assertEquals(1, image.path("upload_round").asInt())
+        assertTrue(image.has("ai_detected_stage") && image.path("ai_detected_stage").isNull)
+        val refined = json("portion_refinement").path("existing_items")
+        assertEquals(1, refined.size())
+        assertEquals(101, refined.get(0).path("item_id").asInt())
+        assertEquals(setOf("item_id", "display_name", "serving_weight_g"), refined.get(0).propertyNames().toSet())
+        assertEquals(409, assertFailsWith<ResponseStatusException> {
+            responseFor(null, analysisMode = "portion_refinement", hasWeight = false)
+        }.statusCode.value())
+        assertEquals(400, assertFailsWith<ResponseStatusException> {
+            responseFor(null, analysisMode = "unknown")
+        }.statusCode.value())
+    }
+
+    private fun responseFor(notes: String?, includeMealNotes: Boolean = true, analysisMode: String? = null, hasWeight: Boolean = true): CaptureAnalysisContextResponse {
         val repository = mockk<NutriRepository>()
         every { repository.session(sessionId, userId) } returns CaptureSessionRecord(
             captureSessionId = sessionId,
@@ -89,6 +121,10 @@ class CaptureAnalysisContextTest {
                 createdAt = now,
             ),
         )
+        every { repository.items(42) } returns listOf(
+            MealItemRecord(100, 42, 1, "unweighed", null, null, "ai", false, null),
+            MealItemRecord(101, 42, 2, "weighed", if (hasWeight) "120".toBigDecimal() else null, null, "ai", false, null),
+        )
 
         val presigner = mockk<S3Presigner>()
         val presigned = mockk<PresignedGetObjectRequest>()
@@ -112,6 +148,7 @@ class CaptureAnalysisContextTest {
                 mealId = 42,
                 taskId = taskId,
                 includeMealNotes = includeMealNotes,
+                analysisMode = analysisMode,
             ),
         )
     }

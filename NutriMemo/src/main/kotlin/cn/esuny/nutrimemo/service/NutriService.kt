@@ -1,5 +1,6 @@
 package cn.esuny.nutrimemo.service
 
+import cn.esuny.contracts.integration.v1.AnalysisModes
 import cn.esuny.nutrimemo.config.CaptureProperties
 import cn.esuny.nutrimemo.config.OssProperties
 import cn.esuny.nutrimemo.handler.BusinessException
@@ -71,16 +72,34 @@ class NutriService(
     @Transactional
     fun presignCaptureImage(user: AuthenticatedUser, sessionId: UUID, request: CaptureImagePresignRequest): PresignedUrlView {
         val session = mutableSession(user, sessionId)
-        if (request.contentType !in oss.allowedContentTypes || request.contentLength > oss.maxFileSize) bad("图片类型或大小不符合要求")
+        return presignImage(session, request, 1)
+    }
+
+    @Transactional
+    fun presignMealImage(user: AuthenticatedUser, mealId: Long, request: CaptureImagePresignRequest): PresignedUrlView {
+        val (_, session) = lockSupplement(user, mealId)
+        return presignImage(session, request, repository.nextSupplementRound(session.captureSessionId))
+    }
+
+    private fun presignImage(session: CaptureSessionRecord, request: CaptureImagePresignRequest, round: Int): PresignedUrlView {
+        if (request.contentType !in oss.allowedContentTypes || request.contentLength !in 1..oss.maxFileSize) bad("图片类型或大小不符合要求")
+        val sessionId = session.captureSessionId
+        if (round > 1) {
+            val expiry = OffsetDateTime.now().minus(oss.presignedExpiration)
+            repository.images(sessionId).filter {
+                it.status == "pending" && (it.uploadRound < round || it.createdAt.isBefore(expiry))
+            }.forEach { if (repository.deleteImage(it.imageId) > 0) deleteObject(it) }
+        }
         val current = repository.images(sessionId)
         val reusable = current.firstOrNull { it.status == "deleted" }
         val slot = reusable?.slotNo ?: (1..session.maxImageCount).firstOrNull { candidate -> current.none { it.slotNo == candidate } } ?: bad("图片数量已达上限")
         val extension = request.fileName.substringAfterLast('.', "jpg").lowercase().replace(Regex("[^a-z0-9]"), "").ifBlank { "jpg" }
-        val key = "nutri/${user.userId}/capture/$sessionId/${UUID.randomUUID()}.$extension"
-        val imageId = reusable?.imageId ?: ids.nextId()
-        if (reusable == null) repository.insertImage(CaptureImageRecord(imageId, sessionId, slot, oss.bucket, key, request.contentType, request.contentLength, request.capturedAt, "pending", null, OffsetDateTime.now()))
-        else repository.reuseDeletedImage(imageId, key, request.contentType, request.contentLength, request.capturedAt)
-        if (session.status == "created") repository.updateSessionStatus(sessionId, user.userId, "uploading")
+        val key = "nutri/${session.userId}/capture/$sessionId/${UUID.randomUUID()}.$extension"
+        val imageId = ids.nextId()
+        // 复用位置而非图片 ID，迟到的 confirm 或 AI 分类不能命中新文件。
+        if (reusable != null && repository.removeDeletedSlot(reusable.imageId, sessionId) != 1) conflict("图片状态已变化")
+        repository.insertImage(CaptureImageRecord(imageId, sessionId, slot, oss.bucket, key, request.contentType, request.contentLength, request.capturedAt, "pending", null, OffsetDateTime.now(), round))
+        if (round == 1 && session.status == "created") repository.updateSessionStatus(sessionId, session.userId, "uploading")
         val signed = s3Presigner.presignPutObject(PutObjectPresignRequest.builder().signatureDuration(oss.presignedExpiration).putObjectRequest(PutObjectRequest.builder().bucket(oss.bucket).key(key).contentType(request.contentType).contentLength(request.contentLength).build()).build())
         return PresignedUrlView(imageId.toString(), signed.url().toString(), key, oss.presignedExpiration.seconds, mapOf("Content-Type" to request.contentType))
     }
@@ -88,9 +107,20 @@ class NutriService(
     @Transactional
     fun confirmCaptureImage(user: AuthenticatedUser, sessionId: UUID, imageId: Long): CaptureImageView {
         mutableSession(user, sessionId)
-        val image = repository.image(imageId, sessionId)?.takeIf { it.status == "pending" } ?: conflict("图片未处于待确认状态")
-        val head = try { s3Client.headObject(HeadObjectRequest.builder().bucket(oss.bucket).key(image.objectKey).build()) } catch (_: Exception) { throw BusinessException(404, "图片不存在或上传失败", HttpStatus.NOT_FOUND) }
-        if (head.contentType() != image.contentType || head.contentLength() == null || head.contentLength() > oss.maxFileSize) bad("图片类型或大小不符合要求")
+        return confirmImage(sessionId, imageId, 1)
+    }
+
+    @Transactional
+    fun confirmMealImage(user: AuthenticatedUser, mealId: Long, imageId: Long): CaptureImageView {
+        val (_, session) = lockSupplement(user, mealId)
+        return confirmImage(session.captureSessionId, imageId, repository.nextSupplementRound(session.captureSessionId))
+    }
+
+    private fun confirmImage(sessionId: UUID, imageId: Long, round: Int): CaptureImageView {
+        val image = repository.image(imageId, sessionId) ?: notFound()
+        if (image.status != "pending" || image.uploadRound != round) conflict("图片未处于本批次待确认状态")
+        val head = try { s3Client.headObject(HeadObjectRequest.builder().bucket(image.bucket).key(image.objectKey).build()) } catch (_: Exception) { throw BusinessException(404, "图片不存在或上传失败", HttpStatus.NOT_FOUND) }
+        if (head.contentType() != image.contentType || head.contentLength() != image.contentLength || image.contentLength !in 1..oss.maxFileSize) bad("图片类型或大小不符合要求")
         if (repository.confirmImage(imageId) == 0) conflict("图片状态已变化")
         return imageView(repository.image(imageId, sessionId)!!)
     }
@@ -129,10 +159,13 @@ class NutriService(
 
     @Transactional
     fun retryCapture(user: AuthenticatedUser, sessionId: UUID): CaptureSubmissionView {
+        val owner = repository.mealByCaptureSession(sessionId, user.userId) ?: notFound()
+        val meal = repository.mealForUpdate(owner.mealId, user.userId)?.takeIf { it.status == "active" } ?: notFound()
         val session = repository.sessionForUpdate(sessionId, user.userId) ?: notFound()
-        if (session.status !in setOf("failed", "needs_review")) conflict("仅识别失败或需要复核的会话可以重试")
+        if (meal.analysisStatus !in setOf("failed", "needs_review") || session.status !in setOf("failed", "needs_review")) conflict("仅识别失败或需要复核的会话可以重试")
         if (repository.confirmedImageCount(sessionId) == 0) bad("会话没有可用于重试的已确认图片")
-        val meal = repository.mealByCaptureSession(sessionId, user.userId) ?: notFound()
+        val round = repository.nextSupplementRound(sessionId)
+        if (repository.images(sessionId).any { it.status == "confirmed" && it.uploadRound == round }) conflict("已补充图片，请从餐次重新分析")
         if (repository.analysisReport(meal.mealId)?.reasonCode == "MISSING_BEFORE_MEAL_IMAGE")
             conflict("缺少餐前照片，请使用餐前照重新提交")
         repository.updateMealAnalysisStatus(meal.mealId, user.userId, "queued")
@@ -140,6 +173,37 @@ class NutriService(
         val eventId = UUID.randomUUID()
         repository.insertOutbox(eventId, sessionId, meal.mealId, user.userId, MDC.get("traceId") ?: eventId.toString())
         return CaptureSubmissionView(captureView(repository.session(sessionId, user.userId)!!), mealView(repository.meal(meal.mealId, user.userId)!!))
+    }
+
+    private fun lockSupplement(user: AuthenticatedUser, mealId: Long): Pair<MealRecord, CaptureSessionRecord> {
+        val meal = repository.mealForUpdate(mealId, user.userId)?.takeIf { it.status == "active" } ?: notFound()
+        if (meal.analysisStatus !in setOf("failed", "needs_review", "completed") ||
+            meal.portionRefinementStatus in setOf("queued", "analysing")) conflict("当前餐次不能补图或重新分析")
+        val session = repository.sessionForUpdate(meal.captureSessionId, user.userId) ?: notFound()
+        return meal to session
+    }
+
+    @Transactional
+    fun reanalyzeMeal(user: AuthenticatedUser, mealId: Long): MealView {
+        val (meal, session) = lockSupplement(user, mealId)
+        val sessionId = session.captureSessionId
+        val round = repository.nextSupplementRound(sessionId)
+        if (repository.images(sessionId).none { it.uploadRound == round && it.status == "confirmed" })
+            conflict("请先确认至少一张本次补充的图片")
+        val mode = if (meal.analysisStatus == "completed") {
+            if (repository.items(mealId).none { (it.estimatedWeightG?.signum() ?: 0) > 0 })
+                conflict("没有可用于分量分析的已知重量菜品")
+            if (repository.queueRefinement(mealId, user.userId) != 1) conflict("当前餐次不能进行分量分析")
+            AnalysisModes.REFINEMENT
+        } else {
+            repository.updateMealAnalysisStatus(mealId, user.userId, "queued")
+            repository.updateSessionStatus(sessionId, user.userId, "ready_for_analysis", true)
+            AnalysisModes.FULL
+        }
+        val eventId = UUID.randomUUID()
+        // 结果沿用此标识匹配补图轮次；客户端的 HTTP trace 可在不同请求间重复。
+        repository.insertOutbox(eventId, sessionId, mealId, user.userId, eventId.toString(), mode)
+        return meal(user, mealId)
     }
 
     @Transactional
@@ -269,7 +333,7 @@ class NutriService(
                 signed.url().toString() to oss.presignedExpiration.seconds
             } catch (_: Exception) { null to null }
         } else null to null
-        return CaptureImageView(value.imageId.toString(), value.slotNo, value.objectKey, value.contentType, value.contentLength, value.capturedAt, value.status, value.createdAt, preview.first, preview.second)
+        return CaptureImageView(value.imageId.toString(), value.slotNo, value.objectKey, value.contentType, value.contentLength, value.capturedAt, value.status, value.createdAt, preview.first, preview.second, value.uploadRound, value.aiDetectedStage)
     }
     private fun mealView(value: MealRecord): MealView {
         val items = repository.items(value.mealId).map { item ->
@@ -289,6 +353,8 @@ class NutriService(
             value.mealId.toString(), value.captureSessionId, value.mealType, value.consumedAt, value.timezone,
             value.localDate, value.notes, value.analysisStatus, items, repository.mealNutrients(value.mealId),
             report, value.createdAt, value.updatedAt, value.dinersCount, value.portionBasis,
+            value.portionRefinementStatus, value.portionRefinementMessage,
+            repository.images(value.captureSessionId).filter { it.status == "confirmed" }.map(::imageView),
         )
     }
     private fun daily(userId: UUID, date: LocalDate): DailySummaryView { val rows = repository.summaryRows(userId, date); if (rows.isEmpty()) return DailySummaryView(date, 0, emptyList(), emptyList(), OffsetDateTime.now()); val nutrients = rows.filter { it[2] != null }.map { NutrientValue(it[2] as String, it[3] as String, it[4] as String, it[5] as BigDecimal) }; val breakdown = repository.breakdownRows(userId, date).groupBy { it[0] as String }.map { (type, values) -> DailyMealBreakdown(type, values.first()[1] as Int, values.map { NutrientValue(it[2] as String, it[3] as String, it[4] as String, it[5] as BigDecimal) }) }; return DailySummaryView(date, rows.first()[0] as Int, nutrients, breakdown, rows.first()[1] as OffsetDateTime) }

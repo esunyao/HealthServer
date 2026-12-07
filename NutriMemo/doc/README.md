@@ -7,7 +7,7 @@ HealthServer 的拍照膳食记录服务（默认端口 `8099`）。客户端创
 | 组件 | 说明 |
 |---|---|
 | Web | Spring WebMVC（Servlet） |
-| 数据库 | PostgreSQL，`nutri` schema；V3 保存分析报告，V4 增加共餐人数、整份基准与实际摄入字段 |
+| 数据库 | PostgreSQL，`nutri` schema；V3 保存分析报告，V4 区分整份基准和实际摄入，V5 保存补图批次、图片阶段与独立延伸状态 |
 | 消息 | Kafka，outbox 发布与结果事件消费 |
 | 对象存储 | S3 兼容协议，客户端通过 presigned URL 直传 |
 | 契约 | `NutriMemo/openapi.yaml` v2.0.0 |
@@ -32,7 +32,10 @@ V4 将历史营养值回填为整份基准、历史比例设为 100%，并保留
 
 V5 为图片记录上传批次（已有图片为第 1 批）和可空的 AI 餐前/餐后/不明确标注，每餐仍最多 10 张。
 餐食另存分量延伸分析状态（默认 `idle`）与可空提示；延伸分析排队、进行或失败均不改变原餐食的
-`analysis_status`。本次迁移只准备存储，不新增补图接口，也不触发分析。
+`analysis_status`。在 `/v1/nutri/meals/{mealId}` 下先调用 `images/presign` 和
+`images/{imageId}/confirm`，再调用 `reanalyze`。同一批至少确认一张新图才可提交。
+失败或待复核的餐次用所有已确认图片全量重算；已完成的餐次须有正重量菜品，仅排队分量延伸，
+原报告保持可读。详情返回已确认图片、批次、AI 阶段、独立延伸状态与提示。
 
 ## 接口范围
 
@@ -74,13 +77,15 @@ AI 回写时一人餐可用餐后估残，多人餐仅按人数均分，整桌�
 不生成健康建议或来源引用。
 
 completed、failed、review-required 是三种不同结果。`needs_review` 与一般的 `failed` 允许显式
-retry；缺少餐前照是永久失败，保留原因，不重试同一组图片，需另用餐前照片提交。无法解析的结果信封进入
+retry；缺少餐前照时不能重试同一组图片，需在原餐次补充并确认餐前照后调用 `reanalyze`。无法解析的结果信封进入
 `nutrition-analysis-result-dlt`，可解析的非法结果必须落 failed 报告，不能永久停留 analysing。
 不可恢复事件立即进入 DLT；数据库等普通异常先按 Spring Kafka 错误处理器有限重试。
 
 capture-context 的 `notes` 只为新工具 Schema 返回。HealthMind 固定 release 发送
 `include_meal_notes=true` 时才包含非空备注；旧 v1.0 release 保持原响应形状，避免破坏已冻结的
 `additionalProperties:false` 契约。
+v1.2 工具另传 `analysis_mode` 才会返回图片 ID、上传批次与显式可空的阶段；全量分析返回
+空 `existing_items`，分量延伸仅返回可估算的已有菜品 ID、名称和正的整份克重。
 
 ## 进一步阅读
 

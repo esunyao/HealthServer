@@ -39,8 +39,8 @@ internal fun mealSearchFilter(userId: UUID, from: LocalDate, to: LocalDate, type
 class NutriRepository(private val jdbc: JdbcTemplate) {
     private val nutrientMapper = RowMapper { rs: ResultSet, _: Int -> NutrientDefinition(rs.getLong("nutrient_id"), rs.getString("nutrient_code"), rs.getString("nutrient_name"), rs.getString("unit"), rs.getBoolean("active")) }
     private val sessionMapper = RowMapper { rs: ResultSet, _: Int -> CaptureSessionRecord(rs.getObject("capture_session_id", UUID::class.java), rs.getObject("user_id", UUID::class.java), rs.getObject("client_request_id", UUID::class.java), rs.getString("status"), rs.getString("timezone"), rs.getInt("max_image_count"), rs.getObject("expires_at", OffsetDateTime::class.java), rs.getObject("analysis_requested_at", OffsetDateTime::class.java), rs.getObject("created_at", OffsetDateTime::class.java), rs.getObject("updated_at", OffsetDateTime::class.java)) }
-    private val imageMapper = RowMapper { rs: ResultSet, _: Int -> CaptureImageRecord(rs.getLong("image_id"), rs.getObject("capture_session_id", UUID::class.java), rs.getInt("slot_no"), rs.getString("bucket"), rs.getString("object_key"), rs.getString("content_type"), rs.getLong("content_length"), rs.getObject("captured_at", OffsetDateTime::class.java), rs.getString("status"), rs.getObject("confirmed_at", OffsetDateTime::class.java), rs.getObject("created_at", OffsetDateTime::class.java)) }
-    private val mealMapper = RowMapper { rs: ResultSet, _: Int -> MealRecord(rs.getLong("meal_id"), rs.getObject("capture_session_id", UUID::class.java), rs.getObject("user_id", UUID::class.java), rs.getString("meal_type"), rs.getObject("consumed_at", OffsetDateTime::class.java), rs.getString("timezone"), rs.getObject("local_date", LocalDate::class.java), rs.getString("notes"), rs.getString("analysis_status"), rs.getString("status"), rs.getObject("created_at", OffsetDateTime::class.java), rs.getObject("updated_at", OffsetDateTime::class.java), rs.getInt("diners_count"), rs.getString("portion_basis")) }
+    private val imageMapper = RowMapper { rs: ResultSet, _: Int -> CaptureImageRecord(rs.getLong("image_id"), rs.getObject("capture_session_id", UUID::class.java), rs.getInt("slot_no"), rs.getString("bucket"), rs.getString("object_key"), rs.getString("content_type"), rs.getLong("content_length"), rs.getObject("captured_at", OffsetDateTime::class.java), rs.getString("status"), rs.getObject("confirmed_at", OffsetDateTime::class.java), rs.getObject("created_at", OffsetDateTime::class.java), rs.getInt("upload_round"), rs.getString("ai_detected_stage")) }
+    private val mealMapper = RowMapper { rs: ResultSet, _: Int -> MealRecord(rs.getLong("meal_id"), rs.getObject("capture_session_id", UUID::class.java), rs.getObject("user_id", UUID::class.java), rs.getString("meal_type"), rs.getObject("consumed_at", OffsetDateTime::class.java), rs.getString("timezone"), rs.getObject("local_date", LocalDate::class.java), rs.getString("notes"), rs.getString("analysis_status"), rs.getString("status"), rs.getObject("created_at", OffsetDateTime::class.java), rs.getObject("updated_at", OffsetDateTime::class.java), rs.getInt("diners_count"), rs.getString("portion_basis"), rs.getString("portion_refinement_status"), rs.getString("portion_refinement_message")) }
     private val itemMapper = RowMapper { rs: ResultSet, _: Int -> MealItemRecord(rs.getLong("item_id"), rs.getLong("meal_id"), rs.getInt("sequence_no"), rs.getString("display_name"), rs.getBigDecimal("estimated_weight_g"), rs.getBigDecimal("confidence"), rs.getString("data_source"), rs.getBoolean("user_corrected"), rs.getString("notes"), rs.getBigDecimal("leftover_weight_g"), rs.getBigDecimal("ai_consumed_ratio"), rs.getBigDecimal("consumed_ratio"), rs.getBigDecimal("consumed_weight_g"), rs.getString("ratio_source"), rs.getBoolean("is_solo_portion")) }
     private val analysisReportMapper = RowMapper { rs: ResultSet, _: Int ->
         MealAnalysisReportRecord(
@@ -70,8 +70,8 @@ class NutriRepository(private val jdbc: JdbcTemplate) {
 
     fun images(sessionId: UUID) = jdbc.query("SELECT * FROM nutri.meal_capture_images WHERE capture_session_id=? ORDER BY slot_no", imageMapper, sessionId)
     fun image(id: Long, sessionId: UUID) = jdbc.query("SELECT * FROM nutri.meal_capture_images WHERE image_id=? AND capture_session_id=?", imageMapper, id, sessionId).firstOrNull()
-    fun insertImage(value: CaptureImageRecord) = jdbc.update("INSERT INTO nutri.meal_capture_images(image_id,capture_session_id,slot_no,bucket,object_key,content_type,content_length,captured_at,status) VALUES(?,?,?,?,?,?,?,?, 'pending')", value.imageId, value.captureSessionId, value.slotNo, value.bucket, value.objectKey, value.contentType, value.contentLength, value.capturedAt)
-    fun reuseDeletedImage(id: Long, key: String, contentType: String, contentLength: Long, capturedAt: OffsetDateTime?) = jdbc.update("UPDATE nutri.meal_capture_images SET object_key=?,content_type=?,content_length=?,captured_at=?,status='pending',confirmed_at=NULL,deleted_at=NULL,created_at=NOW() WHERE image_id=? AND status='deleted'", key, contentType, contentLength, capturedAt, id)
+    fun insertImage(value: CaptureImageRecord) = jdbc.update("INSERT INTO nutri.meal_capture_images(image_id,capture_session_id,slot_no,bucket,object_key,content_type,content_length,captured_at,status,upload_round) VALUES(?,?,?,?,?,?,?,?, 'pending',?)", value.imageId, value.captureSessionId, value.slotNo, value.bucket, value.objectKey, value.contentType, value.contentLength, value.capturedAt, value.uploadRound)
+    fun removeDeletedSlot(id: Long, sessionId: UUID) = jdbc.update("DELETE FROM nutri.meal_capture_images WHERE image_id=? AND capture_session_id=? AND status='deleted'", id, sessionId)
     fun confirmImage(id: Long) = jdbc.update("UPDATE nutri.meal_capture_images SET status='confirmed',confirmed_at=NOW() WHERE image_id=? AND status='pending'", id)
     fun deleteImage(id: Long) = jdbc.update("UPDATE nutri.meal_capture_images SET status='deleted',deleted_at=NOW() WHERE image_id=? AND status IN ('pending','confirmed')", id)
     fun expireImages(sessionId: UUID) = jdbc.update("UPDATE nutri.meal_capture_images SET status='expired',deleted_at=NOW() WHERE capture_session_id=? AND status IN ('pending','confirmed')", sessionId)
@@ -82,23 +82,31 @@ class NutriRepository(private val jdbc: JdbcTemplate) {
         jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended(?::text, 0))", { _, _ -> Unit }, userId.toString())
     }
 
-    fun insertOutbox(eventId: UUID, sessionId: UUID, mealId: Long, userId: UUID, traceId: String) = jdbc.update(
+    // 初传和原图重试不带模式；每次显式补图调度在同一事务中封存一个批次。
+    fun nextSupplementRound(sessionId: UUID): Int = jdbc.queryForObject(
+        """SELECT (2 + COUNT(*))::int FROM nutri.integration_outbox
+           WHERE aggregate_id=? AND event_type='nutrition.capture.ready.v1'
+             AND payload#>>'{payload,analysis_mode}' IS NOT NULL""",
+        Int::class.javaObjectType, sessionId,
+    )!!
+
+    fun insertOutbox(eventId: UUID, sessionId: UUID, mealId: Long, userId: UUID, traceId: String, analysisMode: String? = null) = jdbc.update(
         """
-        INSERT INTO nutri.integration_outbox(event_id,aggregate_id,event_type,payload)
-        VALUES(?,?, 'nutrition.capture.ready.v1', jsonb_build_object(
+        INSERT INTO nutri.integration_outbox(event_id,aggregate_id,event_type,created_at,payload)
+        VALUES(?,?, 'nutrition.capture.ready.v1', clock_timestamp(), jsonb_build_object(
             'event_id', CAST(? AS text),
             'event_type', 'nutrition.capture.ready.v1',
-            'occurred_at', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            'occurred_at', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
             'producer', 'NutriMemo',
             'trace_id', CAST(? AS text),
             'subject_id', CAST(? AS text),
             'aggregate_type', 'meal',
             'aggregate_id', CAST(? AS text),
             'schema_version', '1.0',
-            'payload', jsonb_build_object('capture_session_id', CAST(? AS text), 'meal_id', ?)
+            'payload', jsonb_strip_nulls(jsonb_build_object('capture_session_id', CAST(? AS text), 'meal_id', ?, 'analysis_mode', CAST(? AS text)))
         ))
         """.trimIndent(),
-        eventId, sessionId, eventId, traceId, userId, mealId, sessionId, mealId,
+        eventId, sessionId, eventId, traceId, userId, mealId, sessionId, mealId, analysisMode,
     )
 
     fun meal(id: Long, userId: UUID) = jdbc.query("SELECT * FROM nutri.meal_records WHERE meal_id=? AND user_id=?", mealMapper, id, userId).firstOrNull()
@@ -116,6 +124,11 @@ class NutriRepository(private val jdbc: JdbcTemplate) {
     }
     fun updateMeal(value: MealRecord) = jdbc.update("UPDATE nutri.meal_records SET meal_type=?,consumed_at=?,timezone=?,local_date=?,notes=?,analysis_status=? WHERE meal_id=? AND user_id=? AND status='active'", value.mealType, value.consumedAt, value.timezone, value.localDate, value.notes, value.analysisStatus, value.mealId, value.userId)
     fun updateMealAnalysisStatus(mealId: Long, userId: UUID, status: String) = jdbc.update("UPDATE nutri.meal_records SET analysis_status=? WHERE meal_id=? AND user_id=? AND status='active'", status, mealId, userId)
+    fun queueRefinement(mealId: Long, userId: UUID) = jdbc.update(
+        """UPDATE nutri.meal_records SET portion_refinement_status='queued',portion_refinement_message=NULL
+           WHERE meal_id=? AND user_id=? AND status='active' AND analysis_status='completed'
+             AND portion_refinement_status NOT IN ('queued','analysing')""", mealId, userId,
+    )
     fun deleteMeal(id: Long, userId: UUID) = jdbc.update("UPDATE nutri.meal_records SET status='deleted',deleted_at=NOW() WHERE meal_id=? AND user_id=? AND status='active'", id, userId)
     fun items(mealId: Long) = jdbc.query("SELECT * FROM nutri.meal_items WHERE meal_id=? ORDER BY sequence_no", itemMapper, mealId)
     fun updatePortionBasis(mealId: Long, basis: String) = jdbc.update("UPDATE nutri.meal_records SET portion_basis=? WHERE meal_id=?", basis, mealId)

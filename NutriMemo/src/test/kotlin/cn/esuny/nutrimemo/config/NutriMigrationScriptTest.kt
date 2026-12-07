@@ -52,4 +52,16 @@ class NutriMigrationScriptTest {
         assertContains(sql, "SET base_amount = amount")
         assertContains(sql, "ALTER COLUMN base_amount SET NOT NULL")
     }
+
+    @Test
+    fun `V5 keeps image stages nullable and refinement independent of primary status`() {
+        val sql = requireNotNull(javaClass.classLoader.getResource(
+            "db/migration/V5__add_supplemental_images_and_portion_refinement.sql",
+        )).readText()
+        listOf("upload_round SMALLINT NOT NULL DEFAULT 1", "CHECK (upload_round >= 1)",
+            "ai_detected_stage VARCHAR(16)", "'before_meal', 'after_meal', 'unclear'",
+            "portion_refinement_status VARCHAR(16) NOT NULL DEFAULT 'idle'", "portion_refinement_message VARCHAR(500)",
+        ).forEach { assertContains(sql, it) }
+        assertFalse(sql.contains("SET analysis_status"))
+    }
 }

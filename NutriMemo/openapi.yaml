@@ -94,6 +94,29 @@ paths:
       operationId: listMeals
       parameters: [{ $ref: '#/components/parameters/DateFrom' }, { $ref: '#/components/parameters/DateTo' }, { $ref: '#/components/parameters/MealType' }, { $ref: '#/components/parameters/Keyword' }, { $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/PageSize' }]
       responses: { '200': { $ref: '#/components/responses/MealPage' } }
+  /v1/nutri/meals/{mealId}/images/presign:
+    post:
+      tags: [餐次历史]
+      summary: 为失败、待复核或已完成餐次申请补图，同餐所有批次最多十张
+      operationId: presignMealImage
+      parameters: [{ $ref: '#/components/parameters/MealId' }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CaptureImagePresignRequest' } } } }
+      responses: { '200': { $ref: '#/components/responses/PresignedUrl' }, '400': { $ref: '#/components/responses/BadRequest' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/Conflict' } }
+  /v1/nutri/meals/{mealId}/images/{imageId}/confirm:
+    post:
+      tags: [餐次历史]
+      summary: 校验已上传对象的类型和长度，确认当前餐次本批次补图
+      operationId: confirmMealImage
+      parameters: [{ $ref: '#/components/parameters/MealId' }, { $ref: '#/components/parameters/ImageId' }]
+      responses: { '200': { $ref: '#/components/responses/CaptureImage' }, '400': { $ref: '#/components/responses/BadRequest' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/Conflict' } }
+  /v1/nutri/meals/{mealId}/reanalyze:
+    post:
+      tags: [餐次历史]
+      summary: 提交至少一张新确认补图；失败或待复核餐次全量重算，已完成餐次仅延伸分析分量
+      description: 已完成餐次须至少有一道已知正重量的菜品，主状态和原报告不变。进行中或没有新图时返回 409。
+      operationId: reanalyzeMeal
+      parameters: [{ $ref: '#/components/parameters/MealId' }]
+      responses: { '202': { $ref: '#/components/responses/Meal' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { $ref: '#/components/responses/Conflict' } }
   /v1/nutri/meals/{mealId}/portions:
     parameters: [{ $ref: '#/components/parameters/MealId' }]
     patch:
@@ -165,9 +188,12 @@ paths:
                   type: boolean
                   default: false
                   description: v1.1 capture context 需要 meal notes 时由 HealthMind 显式启用；旧 release 保持 false
+                analysis_mode:
+                  enum: [full_analysis, portion_refinement]
+                  description: 仅 v1.2 工具传入。未传时不返回模式、菜品清单或图片的批次/阶段字段。
       responses:
         '200':
-          description: 餐次元数据与 confirmed 图片 5 分钟 URL
+          description: 返回餐次和已确认图片的短时 URL。v1.2 另含 analysis_mode、每图 image_id、upload_round、显式可空 ai_detected_stage 及 existing_items（全量为空，延伸仅含正重量菜品的 item_id/display_name/serving_weight_g）。
           content:
             application/json:
               schema: { type: object, additionalProperties: true }
@@ -226,10 +252,12 @@ components:
         draftExpiresInSeconds: { type: integer }
     CaptureImage:
       type: object
-      required: [imageId, slotNo, objectKey, contentType, contentLength, status, createdAt]
+      required: [imageId, slotNo, objectKey, contentType, contentLength, status, createdAt, uploadRound, aiDetectedStage]
       properties:
         imageId: { type: string, description: 图片雪花 ID，以字符串传输 }
         slotNo: { type: integer }
+        uploadRound: { type: integer, minimum: 1, description: 初传为 1，同一轮补图共用一个批次 }
+        aiDetectedStage: { enum: [before_meal, after_meal, unclear, null] }
         objectKey: { type: string }
         contentType: { type: string }
         contentLength: { type: integer }
@@ -302,11 +330,14 @@ components:
         analyzedAt: { type: string, format: date-time }
     MealView:
       type: object
-      required: [mealId, captureSessionId, mealType, consumedAt, timezone, localDate, analysisStatus, items, nutrients, analysisReport, createdAt, updatedAt, dinersCount, portionBasis]
+      required: [mealId, captureSessionId, mealType, consumedAt, timezone, localDate, analysisStatus, items, nutrients, analysisReport, createdAt, updatedAt, dinersCount, portionBasis, portionRefinementStatus, portionRefinementMessage, images]
       properties:
         mealId: { type: string }
         dinersCount: { $ref: '#/components/schemas/DinersCount' }
         portionBasis: { type: string, enum: [before_only, before_after, manual] }
+        portionRefinementStatus: { enum: [idle, queued, analysing, completed, failed] }
+        portionRefinementMessage: { type: [string, 'null'], maxLength: 500 }
+        images: { type: array, maxItems: 10, description: 仅已确认图片，按槽位排序, items: { $ref: '#/components/schemas/CaptureImage' } }
         captureSessionId: { type: string, format: uuid }
         mealType: { $ref: '#/components/schemas/MealType' }
         consumedAt: { type: string, format: date-time }

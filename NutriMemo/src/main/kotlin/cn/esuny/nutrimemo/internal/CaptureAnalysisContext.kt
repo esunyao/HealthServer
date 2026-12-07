@@ -1,8 +1,10 @@
 package cn.esuny.nutrimemo.internal
 
+import cn.esuny.contracts.integration.v1.AnalysisModes
 import cn.esuny.nutrimemo.config.OssProperties
 import cn.esuny.nutrimemo.persistence.NutriRepository
 import com.fasterxml.jackson.annotation.JsonInclude
+import com.fasterxml.jackson.annotation.JsonUnwrapped
 import com.fasterxml.jackson.annotation.JsonProperty
 import jakarta.validation.Valid
 import jakarta.validation.constraints.NotNull
@@ -19,6 +21,7 @@ import software.amazon.awssdk.services.s3.model.GetObjectRequest
 import software.amazon.awssdk.services.s3.presigner.S3Presigner
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest
 import java.time.OffsetDateTime
+import java.math.BigDecimal
 import java.util.UUID
 
 data class CaptureAnalysisContextRequest(
@@ -27,6 +30,7 @@ data class CaptureAnalysisContextRequest(
     @field:NotNull @JsonProperty("meal_id") val mealId: Long,
     @field:NotNull @JsonProperty("task_id") val taskId: UUID,
     @JsonProperty("include_meal_notes") val includeMealNotes: Boolean = false,
+    @JsonProperty("analysis_mode") val analysisMode: String? = null,
 )
 
 data class CaptureAnalysisContextResponse(
@@ -38,6 +42,23 @@ data class CaptureAnalysisContextResponse(
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     @field:Size(max = 1000) val notes: String?,
     @JsonProperty("image_urls") val imageUrls: List<ConfirmedImageContext>,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonProperty("analysis_mode") val analysisMode: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonProperty("existing_items") val existingItems: List<ExistingItemContext>? = null,
+)
+
+data class ExistingItemContext(
+    @JsonProperty("item_id") val itemId: Long,
+    @JsonProperty("display_name") val displayName: String,
+    @JsonProperty("serving_weight_g") val servingWeightG: BigDecimal,
+)
+
+data class ImageAnalysisFields(
+    @JsonProperty("image_id") val imageId: Long,
+    @JsonProperty("upload_round") val uploadRound: Int,
+    @get:JsonInclude(JsonInclude.Include.ALWAYS)
+    @JsonProperty("ai_detected_stage") val aiDetectedStage: String?,
 )
 
 data class ConfirmedImageContext(
@@ -46,6 +67,7 @@ data class ConfirmedImageContext(
     @JsonProperty("captured_at") val capturedAt: OffsetDateTime?,
     val url: String,
     @JsonProperty("expires_in_seconds") val expiresInSeconds: Long,
+    @get:JsonUnwrapped val analysis: ImageAnalysisFields? = null,
 )
 
 @Service
@@ -55,6 +77,9 @@ class CaptureAnalysisContextService(
     private val oss: OssProperties,
 ) {
     fun get(request: CaptureAnalysisContextRequest): CaptureAnalysisContextResponse {
+        val mode = request.analysisMode
+        if (mode != null && mode !in setOf(AnalysisModes.FULL, AnalysisModes.REFINEMENT))
+            throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown analysis_mode")
         val session = repository.session(request.captureSessionId, request.subjectId)
             ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
         val meal = repository.meal(request.mealId, request.subjectId)
@@ -75,9 +100,17 @@ class CaptureAnalysisContextService(
                     capturedAt = image.capturedAt,
                     url = signed.url().toString(),
                     expiresInSeconds = oss.presignedExpiration.seconds,
+                    analysis = mode?.let { ImageAnalysisFields(image.imageId, image.uploadRound, image.aiDetectedStage) },
                 )
             }
         if (images.isEmpty()) throw ResponseStatusException(HttpStatus.CONFLICT, "No confirmed capture images")
+        val items = when (mode) {
+            null -> null
+            AnalysisModes.REFINEMENT -> repository.items(meal.mealId).mapNotNull { item ->
+                item.estimatedWeightG?.takeIf { it.signum() > 0 }?.let { ExistingItemContext(item.itemId, item.displayName, it) }
+            }.ifEmpty { throw ResponseStatusException(HttpStatus.CONFLICT, "No weighted existing items") }
+            else -> emptyList()
+        }
         return CaptureAnalysisContextResponse(
             session.captureSessionId,
             meal.mealId,
@@ -86,6 +119,7 @@ class CaptureAnalysisContextService(
             meal.timezone,
             if (request.includeMealNotes) meal.notes else null,
             images,
+            mode, items,
         )
     }
 }

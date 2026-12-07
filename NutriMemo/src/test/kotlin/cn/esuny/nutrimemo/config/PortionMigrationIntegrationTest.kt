@@ -100,6 +100,7 @@ class PortionMigrationIntegrationTest {
             assertFailsWith<DataIntegrityViolationException> { jdbc.update(sql) }
         }
         verifyRefinementMigration(jdbc)
+        verifySupplementalMealFlow(jdbc)
         verifyMigratedMealPortions(jdbc)
     }
 }

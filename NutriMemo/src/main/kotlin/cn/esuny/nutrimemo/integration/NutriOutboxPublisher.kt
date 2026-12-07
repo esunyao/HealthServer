@@ -60,28 +60,36 @@ class NutriOutboxPublisher(
     }
 
     private fun markPublished(eventId: UUID) {
-        jdbc.update(
-            """
-            WITH delivered AS (
-                UPDATE nutri.integration_outbox
-                   SET status='published',published_at=NOW(),locked_at=NULL
-                 WHERE event_id=? AND status='publishing'
-                RETURNING aggregate_id, (payload#>>'{payload,meal_id}')::bigint AS meal_id
-            )
-            UPDATE nutri.meal_capture_sessions s
-               SET status='analysing'
-              FROM delivered d
-             WHERE s.capture_session_id=d.aggregate_id AND s.status='ready_for_analysis'
-            """.trimIndent(),
+        if (jdbc.update(
+            "UPDATE nutri.integration_outbox SET status='published',published_at=NOW(),locked_at=NULL WHERE event_id=? AND status='publishing'",
             eventId,
-        )
-        jdbc.update(
+        ) == 0) return
+        // 先锁餐次，再按模式更新会话；迟到的发布确认不能推进后续批次。
+        val dispatch = """
+            SELECT aggregate_id,(payload#>>'{payload,meal_id}')::bigint AS meal_id,
+                   COALESCE(payload#>>'{payload,analysis_mode}','full_analysis') AS mode
+              FROM nutri.integration_outbox e
+             WHERE e.event_id=? AND NOT EXISTS (
+                 SELECT 1 FROM nutri.integration_outbox newer
+                  WHERE newer.aggregate_id=e.aggregate_id AND newer.event_type=e.event_type
+                    AND (newer.created_at,newer.event_id) > (e.created_at,e.event_id))
+        """.trimIndent()
+        val active = jdbc.query(
             """
-            UPDATE nutri.meal_records m SET analysis_status='analysing'
-             WHERE m.meal_id=(SELECT (payload#>>'{payload,meal_id}')::bigint FROM nutri.integration_outbox WHERE event_id=?)
-               AND m.status='active' AND m.analysis_status='queued'
+            UPDATE nutri.meal_records m
+               SET analysis_status=CASE WHEN d.mode='full_analysis' THEN 'analysing' ELSE m.analysis_status END,
+                   portion_refinement_status=CASE WHEN d.mode='portion_refinement' THEN 'analysing' ELSE m.portion_refinement_status END
+              FROM ($dispatch) d
+             WHERE m.meal_id=d.meal_id AND m.capture_session_id=d.aggregate_id AND m.status='active'
+               AND ((d.mode='full_analysis' AND m.analysis_status='queued') OR
+                    (d.mode='portion_refinement' AND m.analysis_status='completed' AND m.portion_refinement_status='queued'))
+            RETURNING d.mode,d.aggregate_id
             """.trimIndent(),
+            { rs, _ -> rs.getString(1) to rs.getObject(2, UUID::class.java) },
             eventId,
+        ).singleOrNull() ?: return
+        if (active.first == "full_analysis") jdbc.update(
+            "UPDATE nutri.meal_capture_sessions SET status='analysing' WHERE capture_session_id=? AND status='ready_for_analysis'", active.second,
         )
     }
 
