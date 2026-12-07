@@ -214,9 +214,75 @@ class TaskExecutionServiceTest {
         verify(exactly = 0) { repository.complete(any(), any(), any(), any()) }
     }
 
+    @Test
+    fun `refinement result and no-after success use a separate topic without baseline data`() {
+        val session = UUID.randomUUID()
+        for (result in listOf(noAfter,
+            """{"overall_confidence":0.9,"no_after_meal_image_detected":false,"item_portions":[{"item_id":9,"leftover_weight_grams":20,"estimated_consumed_ratio":0.8,"confidence":0.9}],"image_stages":[{"image_id":2,"stage":"after_meal"}]}""",
+        )) {
+            val command = refinement(session)
+            every { repository.claimDue() } returns command
+            val run = AgentRunResult(command.agentRunId!!, result)
+            every { agent.inspect(command) } returns AgentRunState.Succeeded(run)
+            service.advanceNext()
+            val event = slot<TaskOutboxMessage>()
+            verify { repository.complete(command, run, any(), capture(event)) }
+            assertEquals(NutritionEventTypes.PORTION_REFINEMENT_COMPLETED, event.captured.eventType)
+            assertEquals("nutrition-portion-refinement-completed", event.captured.destinationKey)
+            assertEquals(session.toString(), event.captured.partitionKey)
+            assertEquals(false, event.captured.payload.path("payload").has("items"))
+        }
+    }
+
+    @Test
+    fun `refinement rejects baseline malformed duplicate contradictory and pinned-schema-invalid outputs`() {
+        val duplicateStage = noAfter.replace("""{"image_id":2,"stage":"before_meal"}""",
+            """{"image_id":2,"stage":"before_meal"},{"image_id":2,"stage":"unclear"}""")
+        val cases = listOf(
+            Triple("{}", """{"overall_confidence":1,"items":[]}""", "OUTPUT_CONTRACT_INVALID"),
+            Triple("{}", "not-json", "AGENT_OUTPUT_INVALID"),
+            Triple("{}", duplicateStage, "OUTPUT_CONTRACT_INVALID"),
+            Triple("{}", noAfter.replace("before_meal", "after_meal"), "OUTPUT_CONTRACT_INVALID"),
+            Triple("""{"required":["items"]}""", noAfter, "OUTPUT_CONTRACT_INVALID"),
+        )
+        for ((schema, output, code) in cases) {
+            val command = refinement().copy(outputSchema = schema)
+            every { repository.claimDue() } returns command
+            every { agent.inspect(command) } returns AgentRunState.Succeeded(AgentRunResult(command.agentRunId!!, output))
+            service.advanceNext()
+            val event = slot<TaskOutboxMessage>()
+            verify { repository.fail(command, any(), FailureCategory.CONTRACT, code, capture(event)) }
+            assertEquals("portion_refinement", event.captured.payload.path("payload").path("analysis_mode").asString())
+            verify(exactly = 0) { repository.complete(command, any(), any(), any()) }
+        }
+        val full = command().copy(agentRunId = UUID.randomUUID())
+        every { repository.claimDue() } returns full
+        every { agent.inspect(full) } returns AgentRunState.Succeeded(AgentRunResult(full.agentRunId!!, noAfter))
+        service.advanceNext()
+        verify { repository.fail(full, any(), FailureCategory.CONTRACT, "OUTPUT_CONTRACT_INVALID", any()) }
+    }
+
+    @Test
+    fun `refinement review cannot change the primary meal review state`() {
+        val command = refinement()
+        every { repository.claimDue() } returns command
+        every { agent.inspect(command) } returns AgentRunState.Succeeded(AgentRunResult(command.agentRunId!!,
+            """{"status":"needs_review","reason_code":"IMAGE_UNAVAILABLE","message":"Unreadable"}"""))
+        service.advanceNext()
+        val event = slot<TaskOutboxMessage>()
+        verify { repository.fail(command, any(), FailureCategory.PERMANENT, "IMAGE_UNAVAILABLE", capture(event)) }
+        assertEquals(NutritionEventTypes.ANALYSIS_FAILED, event.captured.eventType)
+        assertEquals("portion_refinement", event.captured.payload.path("payload").path("analysis_mode").asString())
+    }
+
+    private val noAfter = """{"overall_confidence":0.8,"no_after_meal_image_detected":true,"item_portions":[],"image_stages":[{"image_id":2,"stage":"before_meal"}]}"""
+
+    private fun refinement(session: UUID = UUID.randomUUID()) = command().copy(agentRunId = UUID.randomUUID(),
+        contextManifest = """{"capture_session_id":"$session","meal_id":42,"analysis_mode":"portion_refinement"}""")
+
     private fun command() = TaskExecution(
         taskId = UUID.randomUUID(), attemptId = UUID.randomUUID(), attemptNo = 1, maxAttempts = 3,
-        lockVersion = 1, taskTypeCode = MealTaskAdapter.MEAL_ANALYSIS_TASK_TYPE, subjectId = null,
+        lockVersion = 1, taskTypeCode = MealTaskAdapter.MEAL_ANALYSIS_TASK_TYPE, subjectId = UUID.randomUUID(),
         aggregateType = "meal", aggregateId = "42",
         contextManifest = "{\"capture_session_id\":\"${UUID.randomUUID()}\",\"meal_id\":42}", traceId = "trace-1",
         releaseId = UUID.randomUUID(), agentDeploymentKey = "meal-v1", agentAssistantId = "meal-analysis",

@@ -11,6 +11,7 @@ import cn.esuny.healthmind.infrastructure.json.CanonicalJson
 import cn.esuny.healthmind.infrastructure.json.JsonSchemaService
 import cn.esuny.healthmind.application.port.out.TaskOutboxMessage
 import cn.esuny.healthmind.application.port.out.TaskOutcomePort
+import cn.esuny.healthmind.application.port.out.RequiredToolSnapshot
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.stereotype.Repository
 import org.springframework.transaction.annotation.Transactional
@@ -40,6 +41,7 @@ class TaskCommandRepository(
         payloadDigest: String,
         taskTypeCode: String,
         contextManifest: String,
+        requiredTool: RequiredToolSnapshot? = null,
     ): UUID? {
         val inserted = jdbc.update(
             """
@@ -108,6 +110,18 @@ class TaskCommandRepository(
 
         try {
             schemas.validate(release.inputSchema, eventNode, "INPUT_CONTRACT_INVALID")
+            if (requiredTool != null) {
+                val version = jdbc.query(
+                    """SELECT rt.response_schema_version FROM healthmind.workflow_release_tools rt
+                         JOIN healthmind.ai_tool_definitions d ON d.tool_id=rt.tool_id
+                        WHERE rt.release_id=:releaseId AND d.tool_code=:toolCode AND d.active""",
+                    mapOf("releaseId" to release.releaseId, "toolCode" to requiredTool.toolCode),
+                ) { rs, _ -> rs.getString(1) }.singleOrNull()
+                if (!requiredTool.accepts(version)) {
+                    throw TaskExecutionException("TOOL_CONTRACT_UNSUPPORTED", FailureCategory.CONTRACT,
+                        "Pinned release lacks the required ${requiredTool.toolCode} response schema")
+                }
+            }
         } catch (exception: cn.esuny.healthmind.domain.task.TaskExecutionException) {
             val taskId = UUID.randomUUID()
             val command = rejectedExecution(taskId, event, taskTypeCode, contextManifest, release)

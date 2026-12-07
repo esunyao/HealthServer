@@ -122,6 +122,7 @@ healthmind:
     capture-ready-destination: ${HEALTHMIND_CAPTURE_READY_DESTINATION:nutrition-capture-ready}
     # 营养分析完成事件的主题。
     analysis-completed-destination: ${HEALTHMIND_ANALYSIS_COMPLETED_DESTINATION:nutrition-analysis-completed}
+    portion-refinement-completed-destination: ${HEALTHMIND_PORTION_REFINEMENT_COMPLETED_DESTINATION:nutrition-portion-refinement-completed}
     # 营养分析失败事件的主题。
     analysis-failed-destination: ${HEALTHMIND_ANALYSIS_FAILED_DESTINATION:nutrition-analysis-failed}
     # 需要人工复核的营养分析结果事件主题。

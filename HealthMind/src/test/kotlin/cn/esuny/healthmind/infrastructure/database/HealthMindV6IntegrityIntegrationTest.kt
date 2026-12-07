@@ -20,6 +20,8 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
@@ -235,17 +237,15 @@ class HealthMindV6IntegrityIntegrationTest {
         assertFailsWith<Exception> { jdbc.update("DELETE FROM healthmind.integration_outbox WHERE event_id=?", eventId) }
     }
 
-    @Test
-    fun `input contract rejection creates a terminal failed task and failed outbox`() {
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `input contract rejection creates a terminal failed task and failed outbox`(refinement: Boolean) {
         FlywayConfig().flyway(dataSource).migrate()
         val releaseId = insertRelease(inputSchema = """{"type":"object","required":["unsupported"]}""")
             .also(::promoteRelease)
         val eventId = UUID.randomUUID()
         val sessionId = UUID.randomUUID()
         val subjectId = UUID.randomUUID()
-        val raw = canonicalJson.parse(
-            """{"event_id":"$eventId","event_type":"nutrition.capture.ready.v1","occurred_at":"2026-09-09T00:00:00Z","producer":"NutriMemo","trace_id":"trace-rejected","subject_id":"$subjectId","aggregate_type":"meal","aggregate_id":"42","schema_version":"1.0","payload":{"capture_session_id":"$sessionId","meal_id":42}}""",
-        )
         val event = IntegrationEvent(
             eventId = eventId,
             eventType = NutritionEventTypes.CAPTURE_READY,
@@ -255,9 +255,11 @@ class HealthMindV6IntegrityIntegrationTest {
             subjectId = subjectId,
             aggregateType = "meal",
             aggregateId = "42",
-            payload = NutritionCaptureReadyPayload(sessionId, 42),
+            payload = NutritionCaptureReadyPayload(sessionId, 42, "portion_refinement".takeIf { refinement }),
         )
+        val raw = mapper.valueToTree<tools.jackson.databind.JsonNode>(event)
         val mealAdapter = MealTaskAdapter(mapper, canonicalJson, HealthMindProperties())
+        val submission = mealAdapter.submission(event.payload)
         val repository = TaskCommandRepository(
             NamedParameterJdbcTemplate(dataSource), canonicalJson, JsonSchemaService(canonicalJson), HealthMindProperties(), mealAdapter,
         )
@@ -266,8 +268,7 @@ class HealthMindV6IntegrityIntegrationTest {
             event,
             raw,
             canonicalJson.sha256(raw),
-            MealTaskAdapter.MEAL_ANALYSIS_TASK_TYPE,
-            """{"capture_session_id":"$sessionId","meal_id":42}""",
+            submission.taskTypeCode, submission.contextManifest, submission.requiredTool,
         )
 
         assertNotNull(taskId)
@@ -278,6 +279,52 @@ class HealthMindV6IntegrityIntegrationTest {
             NutritionEventTypes.ANALYSIS_FAILED,
             jdbc.queryForObject("SELECT event_type FROM healthmind.integration_outbox WHERE task_id=?", String::class.java, taskId),
         )
+        assertEquals(event.payload.analysisMode, jdbc.queryForObject(
+            "SELECT payload->'payload'->>'analysis_mode' FROM healthmind.integration_outbox WHERE task_id=?", String::class.java, taskId))
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `same meal new event is independent and refinement requires pinned v1_2`(legacy: Boolean) {
+        if (legacy) flyway("7").migrate() else FlywayConfig().flyway(dataSource).migrate()
+        val release = insertRelease()
+        jdbc.update(
+            """INSERT INTO healthmind.workflow_release_tools
+                 (release_id, tool_id, allowed_scope, max_calls, request_schema_version, request_schema, request_schema_sha256,
+                  response_schema_version, response_schema, response_schema_sha256)
+               SELECT ?, tool_id, auth_scope, 1, request_schema_version, request_schema, request_schema_sha256,
+                      response_schema_version, response_schema, response_schema_sha256 FROM healthmind.ai_tool_definitions
+                WHERE tool_code='nutrimemo.capture_context.get'""",
+            release,
+        )
+        promoteRelease(release)
+        FlywayConfig().flyway(dataSource).migrate()
+        val adapter = MealTaskAdapter(mapper, canonicalJson, HealthMindProperties())
+        val repository = TaskCommandRepository(NamedParameterJdbcTemplate(dataSource), canonicalJson,
+            JsonSchemaService(canonicalJson), HealthMindProperties(), adapter)
+        val first = IntegrationEvent(eventId = UUID.randomUUID(), eventType = NutritionEventTypes.CAPTURE_READY,
+            occurredAt = java.time.Instant.now(), producer = "NutriMemo", traceId = "capture", subjectId = UUID.randomUUID(),
+            aggregateType = "meal", aggregateId = "42", payload = NutritionCaptureReadyPayload(UUID.randomUUID(), 42))
+        fun accept(event: IntegrationEvent<NutritionCaptureReadyPayload>): UUID? {
+            val submission = adapter.submission(event.payload)
+            val json = mapper.valueToTree<tools.jackson.databind.JsonNode>(event)
+            return repository.accept(event, json, canonicalJson.sha256(json), submission.taskTypeCode,
+                submission.contextManifest, submission.requiredTool)
+        }
+        val fullId = assertNotNull(accept(first))
+        val enrichment = first.copy(eventId = UUID.randomUUID(), payload = first.payload.copy(analysisMode = "portion_refinement"))
+        val id = assertNotNull(accept(enrichment))
+        assertTrue(id != fullId)
+        assertEquals(null, accept(enrichment))
+        val status = jdbc.queryForObject("SELECT status FROM healthmind.ai_tasks WHERE task_id=?", String::class.java, id)
+        assertEquals(if (legacy) "failed" else "queued", status)
+        assertEquals("portion_refinement", jdbc.queryForObject(
+            "SELECT context_manifest->>'analysis_mode' FROM healthmind.ai_tasks WHERE task_id=?", String::class.java, id))
+        val failed = jdbc.queryForList(
+            """SELECT payload->'payload'->>'analysis_mode' AS mode, payload->'payload'->>'error_code' AS code
+                 FROM healthmind.integration_outbox WHERE task_id=?""", id)
+        if (legacy) assertEquals(mapOf("mode" to "portion_refinement", "code" to "TOOL_CONTRACT_UNSUPPORTED"), failed.single())
+        else assertTrue(failed.isEmpty())
     }
 
     private fun flyway(target: String): Flyway = Flyway.configure()

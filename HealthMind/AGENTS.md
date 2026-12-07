@@ -19,7 +19,7 @@
 | 端口 | `${HEALTHMIND_PORT:8100}` |
 | 技术栈 | WebMVC + Spring AI MCP Server（`STREAMABLE`，端点 `/mcp`，spring-ai-bom 2.0.0）+ PostgreSQL（`healthmind` schema）+ Kafka + 自托管 LangGraph HTTP 后台 run |
 | 配置来源 | [`application.yaml`](./src/main/resources/application.yaml)；Nacos `HealthMind_Application.yaml`；业务配置集中在 `healthmind.*`（[`HealthMindProperties.kt`](./src/main/kotlin/cn/esuny/healthmind/infrastructure/config/HealthMindProperties.kt)） |
-| 迁移 | [`db/migration/`](./src/main/resources/db/migration/)：V1 schema（12 张表）、V2 稳定定义种子、V3 审计 action `tools_bound`、V4 清理旧运行数据并替换 Agent 字段（破坏性）、V5 持久化提交对账状态、V6 增加任务/attempt provenance、lease fencing 与工具 schema 快照、V7 为 capture context 增加 meal notes |
+| 迁移 | [`db/migration/`](./src/main/resources/db/migration/)：V1 schema（12 张表）、V2 稳定定义种子、V3 审计 action `tools_bound`、V4 清理旧运行数据并替换 Agent 字段（破坏性）、V5 持久化提交对账状态、V6 增加任务/attempt provenance、lease fencing 与工具 schema 快照、V7 为 capture context 增加 meal notes、V8 为该工具增加分析模式、图片阶段与已有菜品 |
 | release 登记与提升 | [`db/manual/register_agent_release.sql`](./src/main/resources/db/manual/register_agent_release.sql)（psql 变量驱动；登记 candidate、快照活动工具 schema 并写审计）→ [`db/manual/promote_workflow_release.sql`](./src/main/resources/db/manual/promote_workflow_release.sql)（咨询锁 + candidate→production、旧 production→retired + 审计）——**手动脚本，不随 Flyway 自动执行** |
 | 业务 API | 无 REST 业务 API、无 `openapi.yaml`；业务入口是 MCP `/mcp` |
 | 保留期 | 结果与集成记录默认 30 天，任务与工具审计默认 180 天（`healthmind.*.retention`） |
@@ -49,6 +49,7 @@
 输入契约被拒绝时的事务回写见 `TaskCommandRepository`；数据库回归见 `HealthMindV6IntegrityIntegrationTest`。
 分量延伸的 capture context v1.2 定义见 [V8 迁移](./src/main/resources/db/migration/V8__add_refinement_context_to_capture_context.sql)；
 契约与摘要离线检查见 `HealthMindMigrationScriptTest`，旧 Release 快照隔离回归见 `AgentReleaseRegistrationIntegrationTest`。
+运行时分流见 `MealTaskAdapter` 与 `InternalContextClient`；固定工具能力不足、同餐新事件与重投去重见 `HealthMindV6IntegrityIntegrationTest`。
 
 | 你要做的事 | 先读 |
 |---|---|
@@ -78,7 +79,7 @@
 
 - MCP：`/mcp`（STREAMABLE）；工具 `nutrimemo.capture_context.get`、`orion.nutrition_context.get`。
 - 其他端点：Actuator（health/info/metrics/prometheus）、`/.well-known/oauth-protected-resource/**`。
-- Kafka：消费物理 topic `nutrition-capture-ready`（对应 `event_type` = `nutrition.capture.ready.v1`；校验 `event_type`/`schema_version`/`producer == "NutriMemo"`/`aggregate_type == "meal"`，消费组 `healthmind-nutrition-v1`）；生产 `nutrition-analysis-completed` / `nutrition-analysis-failed` / `nutrition-analysis-review-required`（key = captureSessionId）。`needs_review` 使用独立 review 事件，只有运行、认证、超时和契约异常使用 failed。
+- Kafka：消费物理 topic `nutrition-capture-ready`（`nutrition.capture.ready.v1`，消费组 `healthmind-nutrition-v1`），以事件 ID 去重。输出按固定模式分流为 `nutrition-analysis-completed` 或 `nutrition-portion-refinement-completed`。失败使用 `nutrition-analysis-failed`；只有全量任务可走 `nutrition-analysis-review-required`。所有输出的分区键均为 captureSessionId。
 - 事件契约单一来源：[../integration-contracts/AGENTS.md](../integration-contracts/AGENTS.md)。
 
 ## 测试与验证

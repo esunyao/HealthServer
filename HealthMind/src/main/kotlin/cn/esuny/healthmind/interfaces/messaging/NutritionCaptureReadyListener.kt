@@ -54,6 +54,7 @@ class NutritionCaptureReadyListener(
                 payload = NutritionCaptureReadyPayload(
                     captureSessionId = UUID.fromString(payload.path("capture_session_id").asString()),
                     mealId = mealId,
+                    analysisMode = payload.get("analysis_mode")?.asString(),
                 ),
             )
         } catch (exception: IllegalArgumentException) {
@@ -61,7 +62,7 @@ class NutritionCaptureReadyListener(
         }
         try {
             val submission = mealTaskAdapter.submission(event.payload)
-            repository.accept(event, root, canonicalJson.sha256(root), submission.taskTypeCode, submission.contextManifest)
+            repository.accept(event, root, canonicalJson.sha256(root), submission.taskTypeCode, submission.contextManifest, submission.requiredTool)
         } catch (_: ProductionWorkflowUnavailableException) {
             log.warn("Nutrition event {} deferred: no production workflow for nutrition.meal_analysis; retry in 30s", event.eventId)
             acknowledgment.nack(Duration.ofSeconds(30))

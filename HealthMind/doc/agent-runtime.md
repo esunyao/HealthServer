@@ -27,7 +27,9 @@ V6 为每个 attempt 保存 `workflow_release_id` 与 lease owner/version。work
 
 现有 `workflow_releases.input_schema` 校验的是进入 HealthMind 的 Kafka capture-ready 事件，不是 `/runs` 的三 ID 请求；`output_schema` 校验 Agent 最终营养结果。两种输入契约不能混用。可解析但违反 input schema 的 capture-ready 会生成最小 failed task 与 failed outbox；不可解析信封进入 `nutrition-capture-ready-dlt`。
 
-成功 `output` 是符合当前 release `output_schema` 的裸 JSON 对象（例如 `overall_confidence` 与 `items`），没有 `result`、`decision` 或 Markdown 包装。若 Agent 无法可靠分析，可输出 `{"status":"needs_review","reason_code":"...","message":"..."}`；HealthMind 将其转为 `nutrition.analysis.review_required.v1`，与传输、认证、超时和契约错误产生 failed 事件区分。HealthMind 在数据库事务内写 attempt、任务与对应 outbox。
+成功 `output` 是符合固定 release `output_schema` 的裸 JSON 对象，没有 `result`、`decision` 或 Markdown 包装。HealthMind 再按创建任务时固定的模式校验对应完成事件：全量使用 `items`，估残使用 `item_portions`、`image_stages` 与 `no_after_meal_image_detected`，不能混用。新 Release 如支持两种模式，其固定输出契约也必须支持两种结果，且必须绑定 v1.2 兼容的采集工具。运行端通过授权的采集上下文读取模式，`POST /runs` 入参仍只有三个 ID。
+
+Agent 可返回 `{"status":"needs_review","reason_code":"...","message":"..."}`。全量通常转独立复核事件（缺餐前照转永久失败）；估残一律转带 `analysis_mode=portion_refinement` 的失败事件。HealthMind 在数据库事务内写 attempt、任务与对应 outbox。
 
 结果由 NutriMemo 写入 `meal_analysis_reports`。成功事件保存总体置信度和 result version；review/failed 事件保存原因与分析时间。公开餐食详情返回 `analysisReport`，不包含健康建议或引用。
 

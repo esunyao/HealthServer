@@ -20,6 +20,7 @@ data class HealthMindProperties(
     data class Kafka(
         @field:NotBlank val captureReadyDestination: String = "nutrition-capture-ready",
         @field:NotBlank val analysisCompletedDestination: String = "nutrition-analysis-completed",
+        @field:NotBlank val portionRefinementCompletedDestination: String = "nutrition-portion-refinement-completed",
         @field:NotBlank val analysisFailedDestination: String = "nutrition-analysis-failed",
         @field:NotBlank val analysisReviewRequiredDestination: String = "nutrition-analysis-review-required",
         @field:NotBlank val captureReadyDltDestination: String = "nutrition-capture-ready-dlt",

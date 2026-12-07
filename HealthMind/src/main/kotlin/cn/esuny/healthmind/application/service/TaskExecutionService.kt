@@ -66,7 +66,7 @@ class TaskExecutionService(
                     fail(command, TaskExecutionException("AGENT_RUN_MISMATCH", FailureCategory.CONTRACT, "Agent result belongs to another run"))
                     return
                 }
-                val output = try {
+                val (output, completedEvent) = try {
                     val node = canonicalJson.parse(state.result.outputJson)
                     if (node.path("status").asString() == "needs_review") {
                         val reason = reviewReasonCode(node.path("reason_code").asString())
@@ -87,7 +87,7 @@ class TaskExecutionService(
                         return
                     }
                     schemaService.validate(command.outputSchema, node)
-                    node
+                    node to taskOutcomes.completedEvent(command, node)
                 } catch (exception: TaskExecutionException) {
                     fail(command, exception)
                     return
@@ -95,7 +95,7 @@ class TaskExecutionService(
                     fail(command, TaskExecutionException("AGENT_OUTPUT_INVALID", FailureCategory.CONTRACT, "Agent output is not valid JSON", exception))
                     return
                 }
-                repository.complete(command, state.result, output, taskOutcomes.completedEvent(command, output))
+                repository.complete(command, state.result, output, completedEvent)
                 meters.counter("healthmind.tasks", "outcome", "succeeded").increment()
             }
         }

@@ -5,6 +5,14 @@ import cn.esuny.healthmind.domain.task.TaskExecution
 import tools.jackson.databind.JsonNode
 import java.util.UUID
 
+data class RequiredToolSnapshot(val toolCode: String, val major: Int, val minimumMinor: Int) {
+    fun accepts(version: String?): Boolean {
+        val parts = version?.split('.') ?: return false
+        return parts.size == 2 && parts[0].toIntOrNull() == major &&
+            (parts[1].toIntOrNull() ?: -1) >= minimumMinor
+    }
+}
+
 /** Translates a task result into the integration event owned by that task type. */
 interface TaskOutcomePort {
     fun completedEvent(command: TaskExecution, result: JsonNode): TaskOutboxMessage

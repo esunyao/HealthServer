@@ -26,8 +26,9 @@ HealthMind 不拥有用户健康记录、餐食记录、图片、Prompt、知识
 
 V8 只把活动的采集响应契约升级为 v1.2：每张图片带 ID、上传批次与可空的 AI 阶段；
 `full_analysis` 的 `existing_items` 为空，`portion_refinement` 则提供至少一个带 ID、名称及正数整份克重的锁定菜品。
-已有 Release 的工具绑定与 Orion 定义不变。此迁移不实现运行时透传，也不登记或晋升 Release；
-应等上下文生产端和消费端均支持 v1.2 后再启用新绑定。
+已有 Release 的工具绑定与 Orion 定义不变。运行时只按任务固定的 v1.2 兼容绑定向 NutriMemo 传入
+`analysis_mode`；v1.0/v1.1 全量请求维持原形。延伸任务需要兼容的采集工具和输入/输出契约，
+缺少工具能力时直接生成带模式的失败事件，不启动 Agent。本模块不自动登记或晋升 Release。
 
 工具调用以任务和 attempt 作为上下文；调用方不能自由指定用户、采集会话或餐次。工具仅返回当前任务授权范围内的数据。MCP `_meta.tool_call_id` 是稳定 UUID 幂等键：同键不同请求会拒绝，同键请求仍在处理时返回可重试的 in-progress，同键终态重试可重新读取只读上下文且不再占用调用额度。release 会快照工具的请求/响应 schema，运行时不读取后续修改的全局 schema。
 
@@ -37,11 +38,12 @@ V8 只把活动的采集响应契约升级为 v1.2：每张图片带 ID、上传
 
 ## 事件与工作流
 
-- 消费 `nutrition.capture.ready.v1`，并发布 `nutrition.analysis.completed.v1`、`nutrition.analysis.failed.v1` 或 `nutrition.analysis.review_required.v1`。
+- 消费 `nutrition.capture.ready.v1`。未传模式的事件与历史任务按全量处理；每次新事件固定其模式，同一事件重复投递不会创建任务。
+- 全量成功发布 `nutrition.analysis.completed.v1`；延伸成功只发布 `nutrition.portion_refinement.completed.v1`（topic `nutrition-portion-refinement-completed`），不含名称和基准营养，未检出餐后照也可正常完成。成功结果须同时符合固定 Release 输出契约与所选事件契约。
 - 接收事件时固定当时的 production Workflow Release；运行中和重试任务不切换到新版本。
 - Release 登记与提升脚本分别位于 `src/main/resources/db/manual/register_agent_release.sql` 和 `promote_workflow_release.sql`。登记时会把活动工具定义的请求/响应 schema 版本、JSON 与摘要复制到 release 工具绑定，供 V6 及运行时固定使用。部署 key 对应不可变的运行端制品，不应指向新构建。V6 固化 release、task、attempt、result 的复合 provenance；attempt lease 与 outbox claim 都以递增版本 fencing。
 - 结构化结果和集成记录默认保留 30 天，任务与工具审计默认保留 180 天。
-- `needs_review` 是独立业务终态；技术异常、输入/输出契约错误和传输耗尽使用 failed。可解析但违反 input schema 的 capture-ready 会关联本次选定的 Release，并在同一事务生成失败任务和失败事件；无法解析的信封进入 DLT。
+- 全量 `needs_review` 可发布独立复核事件；延伸任务的复核请求、运行及契约错误均走 `nutrition.analysis.failed.v1`，携带 `analysis_mode=portion_refinement`，不触发主餐食复核。违反固定输入 Schema 的可解析事件会在同一事务生成失败任务及事件；无法解析的信封进入 DLT。
 - 不可恢复 capture-ready 契约错误立即进入 DLT；数据库等普通异常先按 Spring Kafka 错误处理器有限重试。
 
 ## 代码位置

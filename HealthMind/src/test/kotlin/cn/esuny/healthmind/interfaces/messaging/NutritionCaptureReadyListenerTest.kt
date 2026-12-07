@@ -15,6 +15,9 @@ import tools.jackson.databind.json.JsonMapper
 import java.time.Duration
 import kotlin.test.Test
 import kotlin.test.assertFailsWith
+import cn.esuny.contracts.integration.v1.AnalysisModes
+import cn.esuny.healthmind.infrastructure.config.HealthMindProperties
+import tools.jackson.databind.ObjectMapper
 
 class NutritionCaptureReadyListenerTest {
     private val repository = mockk<TaskCommandRepository>()
@@ -69,6 +72,23 @@ class NutritionCaptureReadyListenerTest {
             listener.receive(invalidType, acknowledgment)
         }
         verify(exactly = 0) { acknowledgment.acknowledge() }
+    }
+
+    @Test
+    fun `capture mode is pinned in the manifest and invalid mode cannot run`() {
+        val mapper = ObjectMapper()
+        val canonical = CanonicalJson(mapper)
+        val real = MealTaskAdapter(mapper, canonical, HealthMindProperties())
+        val listener = NutritionCaptureReadyListener(canonical, repository, real)
+        val refinement = raw.replace("\"meal_id\":123", "\"meal_id\":123,\"analysis_mode\":\"portion_refinement\"")
+        every { repository.accept(any(), any(), any(), any(), any(), any()) } returns null
+        listener.receive(refinement, acknowledgment)
+        verify { repository.accept(any(), any(), any(), any(),
+            match { real.context(it).analysisMode == AnalysisModes.REFINEMENT }, MealTaskAdapter.REFINEMENT_TOOL) }
+        listener.receive(raw, acknowledgment)
+        verify { repository.accept(any(), any(), any(), any(),
+            match { real.context(it).analysisMode == AnalysisModes.FULL }, null) }
+        assertFailsWith<UnrecoverableCaptureEventException> { listener.receive(refinement.replace("portion_refinement", "bogus"), acknowledgment) }
     }
 
     @Test

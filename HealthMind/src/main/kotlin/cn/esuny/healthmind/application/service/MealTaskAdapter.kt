@@ -1,14 +1,18 @@
 package cn.esuny.healthmind.application.service
 
+import cn.esuny.contracts.integration.v1.AnalysisModes
 import cn.esuny.contracts.integration.v1.NutritionCaptureReadyPayload
 import cn.esuny.contracts.integration.v1.NutritionEventTypes
 import cn.esuny.contracts.integration.v1.NutritionAnalysisReviewRequiredPayload
 import cn.esuny.healthmind.application.port.out.TaskOutcomePort
+import cn.esuny.healthmind.application.port.out.RequiredToolSnapshot
 import cn.esuny.healthmind.application.port.out.TaskOutboxMessage
 import cn.esuny.healthmind.domain.task.TaskExecution
 import cn.esuny.healthmind.domain.task.FailureCategory
+import cn.esuny.healthmind.domain.task.TaskExecutionException
 import cn.esuny.healthmind.infrastructure.config.HealthMindProperties
 import cn.esuny.healthmind.infrastructure.json.CanonicalJson
+import cn.esuny.healthmind.infrastructure.json.JsonSchemaService
 import org.springframework.stereotype.Component
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.ObjectMapper
@@ -20,12 +24,19 @@ class MealTaskAdapter(
     private val objectMapper: ObjectMapper,
     private val canonicalJson: CanonicalJson,
     private val properties: HealthMindProperties,
+    private val schemas: JsonSchemaService = JsonSchemaService(canonicalJson),
 ) : TaskOutcomePort {
+    private val fullSchema = eventSchema("nutrition-analysis-completed-v1")
+    private val refinementSchema = eventSchema("nutrition-portion-refinement-completed-v1")
+
     fun submission(payload: NutritionCaptureReadyPayload): TaskSubmission {
+        val mode = AnalysisModes.effective(payload.analysisMode)
         val manifest = objectMapper.createObjectNode()
             .put("capture_session_id", payload.captureSessionId.toString())
             .put("meal_id", payload.mealId)
-        return TaskSubmission(MEAL_ANALYSIS_TASK_TYPE, canonicalJson.stringify(manifest))
+            .put("analysis_mode", mode)
+        return TaskSubmission(MEAL_ANALYSIS_TASK_TYPE, canonicalJson.stringify(manifest),
+            REFINEMENT_TOOL.takeIf { mode == AnalysisModes.REFINEMENT })
     }
 
     fun context(contextManifest: String): MealContext {
@@ -35,26 +46,37 @@ class MealTaskAdapter(
         }.getOrElse { throw IllegalArgumentException("Meal task context has an invalid capture_session_id", it) }
         val mealId = manifest.path("meal_id").asLong()
         require(mealId > 0) { "Meal task context has an invalid meal_id" }
-        return MealContext(captureSessionId, mealId)
+        return MealContext(captureSessionId, mealId, AnalysisModes.effective(manifest.get("analysis_mode")?.asString()))
     }
 
     override fun completedEvent(command: TaskExecution, result: JsonNode): TaskOutboxMessage {
         require(command.taskTypeCode == MEAL_ANALYSIS_TASK_TYPE) { "Meal adapter cannot handle ${command.taskTypeCode}" }
         val meal = context(command.contextManifest)
+        val refinement = meal.analysisMode == AnalysisModes.REFINEMENT
+        val type = if (refinement) NutritionEventTypes.PORTION_REFINEMENT_COMPLETED else NutritionEventTypes.ANALYSIS_COMPLETED
         val eventId = UUID.randomUUID()
         val payload = (result.deepCopy() as? ObjectNode)
-            ?: throw IllegalArgumentException("Meal analysis result must be an object")
+            ?: invalidOutput("Meal analysis result must be an object")
+        if (listOf("task_id", "capture_session_id", "meal_id", "result_version").any { payload.has(it) }) {
+            invalidOutput("Agent result contains server-owned fields")
+        }
         payload.put("task_id", command.taskId.toString())
             .put("capture_session_id", meal.captureSessionId.toString())
             .put("meal_id", meal.mealId)
             .put("result_version", 1)
+        val envelope = integrationEnvelope(command, eventId, type, payload)
+        schemas.validate(if (refinement) refinementSchema else fullSchema, envelope)
+        for ((array, id) in listOf("image_stages" to "image_id", "item_portions" to "item_id")) {
+            val ids = payload.path(array).asSequence().map { it.path(id).longValue() }.toList()
+            if (ids.size != ids.toSet().size) invalidOutput("Duplicate $id in $array")
+        }
         return TaskOutboxMessage(
             eventId = eventId,
-            eventType = NutritionEventTypes.ANALYSIS_COMPLETED,
+            eventType = type,
             schemaVersion = NutritionEventTypes.SCHEMA_VERSION,
-            destinationKey = properties.kafka.analysisCompletedDestination,
+            destinationKey = if (refinement) properties.kafka.portionRefinementCompletedDestination else properties.kafka.analysisCompletedDestination,
             partitionKey = meal.captureSessionId.toString(),
-            payload = integrationEnvelope(command, eventId, NutritionEventTypes.ANALYSIS_COMPLETED, payload),
+            payload = envelope,
         )
     }
 
@@ -75,6 +97,7 @@ class MealTaskAdapter(
             .put("failure_category", category.wireValue)
             .put("retryable", category.retryable)
             .put("error_summary", message.take(500))
+        if (meal.analysisMode == AnalysisModes.REFINEMENT) payload.put("analysis_mode", meal.analysisMode)
         return TaskOutboxMessage(
             eventId = eventId,
             eventType = NutritionEventTypes.ANALYSIS_FAILED,
@@ -90,6 +113,9 @@ class MealTaskAdapter(
         require(reasonCode.matches(Regex("^[A-Z0-9_]{1,64}$"))) { "Review reason code must be a wire-safe token" }
         require(message.isNotBlank()) { "Review message must not be blank" }
         val meal = context(command.contextManifest)
+        if (meal.analysisMode == AnalysisModes.REFINEMENT) {
+            throw TaskExecutionException(reasonCode, FailureCategory.PERMANENT, message)
+        }
         val eventId = UUID.randomUUID()
         val payload = objectMapper.valueToTree<JsonNode>(
             NutritionAnalysisReviewRequiredPayload(
@@ -130,11 +156,18 @@ class MealTaskAdapter(
         return envelope
     }
 
-    data class MealContext(val captureSessionId: UUID, val mealId: Long)
+    private fun eventSchema(name: String): String =
+        requireNotNull(javaClass.getResourceAsStream("/schema/$name.schema.json")).bufferedReader(Charsets.UTF_8).use { it.readText() }
 
-    data class TaskSubmission(val taskTypeCode: String, val contextManifest: String)
+    private fun invalidOutput(message: String): Nothing =
+        throw TaskExecutionException("OUTPUT_CONTRACT_INVALID", FailureCategory.CONTRACT, message)
+
+    data class MealContext(val captureSessionId: UUID, val mealId: Long, val analysisMode: String = AnalysisModes.FULL)
+
+    data class TaskSubmission(val taskTypeCode: String, val contextManifest: String, val requiredTool: RequiredToolSnapshot? = null)
 
     companion object {
         const val MEAL_ANALYSIS_TASK_TYPE = "nutrition.meal_analysis"
+        val REFINEMENT_TOOL = RequiredToolSnapshot("nutrimemo.capture_context.get", 1, 2)
     }
 }
