@@ -2,6 +2,8 @@
 
 HealthServer 的自托管餐食分析 Agent 运行服务（默认端口 `8101`）。它实现 HealthMind 对接的 Agent Protocol HTTP 后台 run 生命周期，使用独立 PostgreSQL schema 持久化线程与运行状态，并通过只读 HealthMind MCP 与视觉语言模型完成单次授权餐食分析。
 
+餐后估残按菜记录：若所有菜品均无剩余克重，则按仅有餐前基准返回；明确的零克表示光盘，不视为缺失。
+
 模块边界：
 - **owns**：Agent HTTP run API、独立 `nutriathena_agent` PostgreSQL schema 与迁移账本、持久化租约 Worker、餐食视觉分析执行循环、只读 HealthMind MCP 客户端、本地餐食提示词与技能资产（`skills/`）。
 - **not owns**：用户画像与健康记录（`Orion`）、餐食记录与报告回写（`NutriMemo`）、任务编排/Kafka/MCP 授权服务端（`HealthMind`）、模型推理托管与知识库检索服务。

@@ -39,6 +39,8 @@ _RECURSION_LIMIT = 12
 def normalize_portions(result: MealAnalysis | NeedsReview) -> MealAnalysis | NeedsReview:
     if isinstance(result, NeedsReview):
         return result
+    if result.portion_basis == "before_after" and all(i.leftover_weight_grams is None for i in result.items):
+        result.portion_basis = "before_only"
     for item in result.items:
         if result.portion_basis == "before_only":
             item.leftover_weight_grams = None

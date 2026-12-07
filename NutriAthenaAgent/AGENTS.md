@@ -12,7 +12,7 @@
 
 ## 快速事实
 
-餐前整份与餐后估残的确定性处理见 `meal/runner.py`，新候选输出契约见 [Release 指南](doc/release.md)。
+餐前整份、空估残回退与部分菜品估残见 `meal/runner.py` 和 `tests/meal/test_portion_estimation.py`，新候选输出契约见 [Release 指南](doc/release.md)。
 
 | 项 | 值 |
 |---|---|
