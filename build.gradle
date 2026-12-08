@@ -6,7 +6,17 @@ plugins {
 }
 
 group = 'cn.esuny'
-version = '0.0.2-SNAPSHOT'
+
+ext {
+    // 各 Gradle 子模块独立版本清单（键名对应 settings.gradle 中的模块名）
+    moduleVersions = [
+        'gateway'              : '0.0.2-SNAPSHOT',
+        'orion'                : '0.0.2-SNAPSHOT',
+        'nutrimemo'            : '0.0.2-SNAPSHOT',
+        'healthmind'           : '0.0.2-SNAPSHOT',
+        'integration-contracts': '0.0.2-SNAPSHOT',
+    ]
+}
 
 subprojects {
     // 统一应用 Java 和依赖管理插件
@@ -14,7 +24,16 @@ subprojects {
     apply plugin: 'io.spring.dependency-management'
 
     group = 'cn.esuny'
-    version = '0.0.3-SNAPSHOT'
+    version = providers.gradleProperty("version.${project.name}").orNull
+        ?: rootProject.ext.moduleVersions[project.name]
+
+    if (project.name != 'integration-contracts') {
+        pluginManager.withPlugin('org.springframework.boot') {
+            springBoot {
+                buildInfo()
+            }
+        }
+    }
 
     ext {
         set('springCloudVersion', "2025.1.2")
@@ -54,6 +73,16 @@ subprojects {
 
     tasks.named('test') {
         useJUnitPlatform()
+    }
+}
+
+tasks.register('printVersions') {
+    group = 'help'
+    description = '打印所有 Gradle 子模块当前生效的版本号'
+    doLast {
+        subprojects.sort { it.name }.each { sub ->
+            println "${sub.name.padRight(24)} ${sub.version}"
+        }
     }
 }
 
