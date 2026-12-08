@@ -1,8 +1,23 @@
 # 餐食 AI 分析推送链路
 
-本文说明生产链路中每一次数据库和 Kafka 状态变化，以及 HealthMindControl 如何在不停止业务服务的情况下逐阶段暂停、放行和观察。
+## 自托管 Agent 餐食分析
 
-## 端到端时序
+首次提交或在失败的原餐补传并确认照片后，NutriMemo 调度 `full_analysis`。已完成餐食补图后调度 `portion_refinement`，进度写入独立的 `portion_refinement_status`。上传批次表示先后顺序，图片的餐前、餐后或不明确阶段由分析结果给出。补图接口、数量上限与可重算条件见 [NutriMemo OpenAPI](../../NutriMemo/openapi.yaml)。
+
+| 核对位置 | 全量分析 | 餐后估残 |
+|---|---|---|
+| HealthMind 接收 `nutrition.capture.ready.v1` | 缺省模式为 `full_analysis` | 检查固定 Release 的采集工具 v1.2 快照 |
+| NutriAthenaAgent 通过 MCP 读取上下文 | 根据餐前照建立整份基准，缺餐前照报告 `MISSING_BEFORE_MEAL_IMAGE` | 对已有菜品 ID 和整份克重估残，返回图片阶段与逐菜建议 |
+| HealthMind 发布成功事件 | `nutrition.analysis.completed.v1` | `nutrition.portion_refinement.completed.v1` |
+| NutriMemo 回写 | 保存主分析报告、菜品、摄入及营养汇总 | 单人未手调菜可自动应用。多人餐或已手调菜保留个人比例，等待显式采纳 |
+
+估残遇到技术失败时，失败事件携带 `analysis_mode=portion_refinement`。未检出餐后照时，Agent 返回 `no_after_meal_image_detected`。两种情况都可从原餐查看延伸提示、原报告与摄入。核查时先用 `meal_id` 和 `capture_session_id` 找到原餐，再按当前请求的 `task_id`、`attempt_id` 对照 MCP 调用、结果事件和 NutriMemo 回写。字段以[事件契约](../../integration-contracts/doc/README.md)、[回写说明](../../NutriMemo/doc/README.md)及[运行端 HTTP 契约](../../HealthMind/doc/agent-runtime.md)为准。
+
+部署人员先验证 NutriMemo V5、HealthMind V8 及 v1.2 工具定义，再按实际制品生成摘要、登记 candidate、核对其工具绑定和在途任务。登记与晋升步骤见 [Release 手册](../../NutriAthenaAgent/doc/release.md)。
+
+## 历史 Dify 链路与实验台
+
+以下时序、状态表及排障步骤描述旧 Dify 工作流，供核对历史记录及使用 HealthMindControl 实验台时参考。
 
 ```mermaid
 sequenceDiagram
