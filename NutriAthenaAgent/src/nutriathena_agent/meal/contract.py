@@ -97,10 +97,16 @@ class FoodItem(StrictResultModel):
         return self
 
 
+class ImageStage(StrictResultModel):
+    image_id: int = Field(strict=True, ge=1)
+    stage: Literal["before_meal", "after_meal", "unclear"]
+
+
 class MealAnalysis(StrictResultModel):
     portion_basis: Literal["before_only", "before_after"] = "before_only"
     overall_confidence: float = Field(ge=0, le=1)
     items: list[FoodItem] = Field(min_length=1, max_length=100)
+    image_stages: list[ImageStage] | None = Field(None, min_length=1, max_length=10)
 
     @field_validator("overall_confidence", mode="before")
     @classmethod
@@ -141,6 +147,10 @@ def result_dict(result: MealAnalysis | NeedsReview) -> dict[str, object]:
 
 def validate_meal_result(payload: dict[str, object]) -> dict[str, object]:
     """Validate and normalize a Python meal result dict against the strict contract."""
+    if "item_portions" in payload:
+        from .refinement import RefinementResult
+
+        return RefinementResult.model_validate(payload).model_dump(mode="json")
     serialized = json.dumps(
         payload,
         ensure_ascii=False,

@@ -349,7 +349,9 @@ def test_migration_idempotency_fencing_cancel_retention_and_worker(postgres_data
 
         with repository.pool.connection() as connection:
             connection.execute(
-                "UPDATE nutriathena_agent.agent_runs SET result_expires_at = now() - interval '1 second' WHERE run_id = %s",
+                """UPDATE nutriathena_agent.agent_runs SET started_at = started_at - interval '2 days',
+                   completed_at = completed_at - interval '2 days', result_expires_at = result_expires_at - interval '2 days'
+                   WHERE run_id = %s""",
                 (run["run_id"],),
             )
         assert repository.purge_expired_results() == 1
@@ -357,6 +359,20 @@ def test_migration_idempotency_fencing_cancel_retention_and_worker(postgres_data
         assert purged["status"] == "success"
         assert purged["result_payload"] is None and purged["result_sha256"] is None
         assert purged["result_purged_at"] is not None
+
+        class RefinementRunner:
+            async def run(self, **kwargs):
+                return {"overall_confidence": .8, "no_after_meal_image_detected": False,
+                        "image_stages": [{"image_id": 17, "stage": "after_meal"}],
+                        "item_portions": [{"item_id": 41, "leftover_weight_grams": 30,
+                                           "estimated_consumed_ratio": .75, "confidence": .8}]}
+
+        refinement, _ = _submit_identity_run(repository, uuid4())
+        worker = DurableWorker(repository, settings, artifact_sha256=_ACTUAL_DIGEST, runner=RefinementRunner())
+        assert asyncio.run(worker.run_once())
+        saved = repository.get_run(refinement["run_id"])
+        assert saved["status"] == "success"
+        assert saved["result_payload"] == asyncio.run(RefinementRunner().run())
 
         attempt_stale = UUID("22222222-2222-4222-8222-222222222223")
         repository.create_thread(attempt_stale, _TASK, attempt_stale)
@@ -419,12 +435,17 @@ def test_migration_idempotency_fencing_cancel_retention_and_worker(postgres_data
 
         with repository.pool.connection() as connection:
             connection.execute(
-                "UPDATE nutriathena_agent.agent_runs SET retention_until = now() - interval '1 second'"
+                """UPDATE nutriathena_agent.agent_runs SET
+                   started_at = started_at - interval '181 days', completed_at = completed_at - interval '181 days',
+                   result_expires_at = result_expires_at - interval '181 days',
+                   result_purged_at = result_purged_at - interval '181 days', retention_until = retention_until - interval '181 days'
+                   WHERE completed_at IS NOT NULL"""
             )
             connection.execute(
                 "UPDATE nutriathena_agent.agent_threads SET created_at = now() - interval '181 days'"
             )
-        assert repository.purge_expired_rows() == (8, 8)
+        assert repository.purge_expired_rows() == (6, 6)
+        assert all(repository.get_run(r["run_id"])["status"] == "pending" for r in mismatched_runs[1:])
 
     finally:
         repository.close()

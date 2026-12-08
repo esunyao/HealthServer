@@ -69,25 +69,20 @@ python -B -c "from nutriathena_agent.runtime.artifact import compute_artifact_sh
 
 ## 4. 准备输入、输出 schema 及摘要
 
-分量分析需要新候选 Release：成功输出新增 `portion_basis`，菜品可带剩余重量和整桌比例。
-按下文从当前 `MealAnalysis` 生成输出 schema、计算摘要，验证后再登记与晋升；
+双模式候选 Release 必须绑定捕获工具 v1.2。用下文脚本从已签收事件生成成功输出 `oneOf`：
+全量和仅比例估残分开校验，四个服务端字段均不允许 Agent 填写。旧任务不升级快照；
 不要覆写旧 release 或 MCP 工具快照。仅残盘时使用结构化拒绝码 `MISSING_BEFORE_MEAL_IMAGE`。
 
 | 变量 | 值 |
 |---|---|
 | `input_schema` | 完整 Kafka capture-ready 事件的 JSON Schema，参考 [`nutrition-capture-ready-v1.schema.json`](../../integration-contracts/src/main/resources/schema/nutrition-capture-ready-v1.schema.json)。 |
 | `input_schema_version` | 所选输入契约的版本，例如 `1.0`。 |
-| `output_schema` | Agent 成功返回的**裸分析对象**的 JSON Schema，对照 [`MealAnalysis`](../src/nutriathena_agent/meal/contract.py) 的 `overall_confidence` 和 `items` 等字段。 |
+| `output_schema` | Agent 成功返回的裸对象，全量包含 `items`，估残包含 `item_portions` 和 `image_stages`。 |
 | `output_schema_version` | 所选输出契约的版本，由部署者确定。 |
 | `input_schema_sha256`、`output_schema_sha256` | 对各自 schema 按 HealthMind 的 [`CanonicalJson`](../../HealthMind/src/main/kotlin/cn/esuny/healthmind/infrastructure/json/CanonicalJson.kt) 递归排序、紧凑序列化后计算的 SHA-256。 |
 
-输入 schema 不是 `/runs` 请求；输出 schema 不是 `nutrition.analysis.completed` 事件信封。HealthMind 对 `needs_review` 有单独处理路径。仓库当前没有独立的 Agent 成功输出 JSON Schema 成品；可以使用当前安装的 Pydantic 从 `MealAnalysis.model_json_schema()` 生成候选，再与 Agent 的模型校验、HealthMind 的 JSON Schema 校验及跨服务事件契约核对。Pydantic 的自定义校验器不一定能表达在生成的 JSON Schema 里，例如空白名称和重复营养素编码；**生成不等于契约验证通过**。
-
-例如在 Agent 环境中查看候选 schema：
-
-```bash
-python -B -c "import json; from nutriathena_agent.meal.contract import MealAnalysis; print(json.dumps(MealAnalysis.model_json_schema(), ensure_ascii=False, indent=2))"
-```
+输入 schema 不是 `/runs` 请求；模式来自该任务绑定的 MCP 工具。既有上下文按全量处理。
+输出不是事件信封。HealthMind 对全量 `needs_review` 有单独处理路径。估残不可返回整份基准。
 
 可以在 Agent 环境、从仓库根目录运行下面的命令，打印可复制到 `psql` 的输入 schema、候选输出 schema 和摘要。它仅接受 ASCII 字符串、整数、布尔值和 null，并将整数值的浮点数转换为整数：在此受限范围内，紧凑 JSON 与 HealthMind 的排序序列化一致。遇到非 ASCII、控制字符、单引号或非整数浮点数会拒绝处理；不要把这个示例哈希方法直接用于任意 JSON。
 
@@ -97,7 +92,7 @@ cd NutriAthenaAgent
 import hashlib
 import json
 from pathlib import Path
-from nutriathena_agent.meal.contract import MealAnalysis
+from nutriathena_agent.meal.release_schema import candidate_schemas
 
 def restricted(value):
     if isinstance(value, dict):
@@ -116,11 +111,7 @@ def restricted(value):
         return value
     raise TypeError(type(value))
 
-input_path = Path('../integration-contracts/src/main/resources/schema/nutrition-capture-ready-v1.schema.json')
-schemas = {
-    'input': json.loads(input_path.read_text(encoding='utf-8')),
-    'output': MealAnalysis.model_json_schema(),
-}
+schemas = candidate_schemas(Path('../integration-contracts/src/main/resources/schema'))
 for name, schema in schemas.items():
     text = json.dumps(restricted(schema), sort_keys=True, ensure_ascii=False, separators=(',', ':'))
     digest = hashlib.sha256(text.encode('utf-8')).hexdigest()

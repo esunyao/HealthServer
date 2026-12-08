@@ -61,7 +61,7 @@ def complete_responses(final_text: str | None = None) -> list[AIMessage]:
 def harness():
     """Inject external transports via LangChainMealRunner constructor; keep graph and tools real."""
 
-    def install(responses=None, *, images="valid", fail_nutrition=False, fail_close=False):
+    def install(responses=None, *, images="valid", fail_nutrition=False, fail_close=False, mode=None):
         model = ScriptedMealModel(
             responses=responses if responses is not None else complete_responses()
         )
@@ -90,6 +90,12 @@ def harness():
                 }
             ],
         }
+        if mode is not None:
+            capture.update(analysis_mode=mode, existing_items=[] if mode == "full_analysis" else [
+                {"item_id": 41, "display_name": "米饭", "serving_weight_g": 120},
+                {"item_id": 42, "display_name": "鸡蛋", "serving_weight_g": 60},
+            ])
+            capture["image_urls"][0].update(image_id=17, upload_round=2, ai_detected_stage=None)
         if images == "empty":
             capture["image_urls"] = []
 
@@ -183,6 +189,69 @@ def run_attempt(state):
     return asyncio.run(
         state.runner.run(task_id=TASK_ID, attempt_id=ATTEMPT_ID, trace_id="offline-trace")
     )
+
+
+@pytest.mark.parametrize("leftover,ratio", [(None, None), (30, .75), (124, 0)])
+def test_refinement_loop_and_release_contract(harness, leftover, ratio):
+    from pathlib import Path
+    from jsonschema import Draft202012Validator
+    from nutriathena_agent.meal.contract import validate_meal_result
+    from nutriathena_agent.meal.release_schema import candidate_schemas
+
+    raw = {"overall_confidence": .8, "no_after_meal_image_detected": leftover is None,
+           "image_stages": [{"image_id": 17, "stage": "before_meal" if leftover is None else "after_meal"}],
+           "item_portions": [] if leftover is None else [
+               {"item_id": 41, "confidence": .9, "leftover_weight_grams": leftover}]}
+    result = run_attempt(harness(complete_responses(json.dumps(raw)), mode="portion_refinement"))
+    assert validate_meal_result(result) == result
+    assert set(result) == set(raw)
+    assert [p["estimated_consumed_ratio"] for p in result["item_portions"]] == ([] if ratio is None else [ratio])
+    directory = Path(__file__).resolve().parents[3] / "integration-contracts/src/main/resources/schema"
+    candidate = Draft202012Validator(candidate_schemas(directory)["output"])
+    candidate.validate(result)
+    candidate.validate(SUCCESS)
+    assert not candidate.is_valid({**result, "items": []})
+    assert not candidate.is_valid({**result, "meal_id": 1})
+
+
+@pytest.mark.parametrize("override", [
+    {"item_id": 99}, {"leftover_weight_grams": -1}, {"leftover_weight_grams": 200},
+    {"estimated_consumed_ratio": 1}, {"confidence": True},
+])
+def test_refinement_rejects_bad_estimates(harness, override):
+    raw = {"overall_confidence": .8, "no_after_meal_image_detected": False,
+           "image_stages": [{"image_id": 17, "stage": "after_meal"}],
+           "item_portions": [{"item_id": 41, "confidence": .9, "leftover_weight_grams": 10, **override}]}
+    with pytest.raises(ValueError):
+        run_attempt(harness(complete_responses(json.dumps(raw)), mode="portion_refinement"))
+
+
+@pytest.mark.parametrize("mutation", ["wrong-mode", "repeated-item", "foreign-image",
+                                       "after-with-empty", "no-after-with-estimate"])
+def test_refinement_rejects_contradictory_model_evidence(harness, mutation):
+    estimate = {"item_id": 41, "confidence": .9, "leftover_weight_grams": 10}
+    raw = {"overall_confidence": .8, "no_after_meal_image_detected": mutation == "no-after-with-estimate",
+           "image_stages": [{"image_id": 18 if mutation == "foreign-image" else 17, "stage": "after_meal"}],
+           "item_portions": [] if mutation == "after-with-empty" else [estimate] * (2 if mutation == "repeated-item" else 1)}
+    if mutation == "wrong-mode":
+        raw = SUCCESS
+    with pytest.raises(ValueError):
+        run_attempt(harness(complete_responses(json.dumps(raw)), mode="portion_refinement"))
+
+
+@pytest.mark.parametrize("stages,reason", [
+    ([{"image_id": 17, "stage": "before_meal"}], None),
+    ([{"image_id": 17, "stage": "after_meal"}], "MISSING_BEFORE_MEAL_IMAGE"),
+    ([{"image_id": 19, "stage": "before_meal"}], "CONTRACT_INVALID"),
+    ([{"image_id": 17, "stage": "before_meal"}] * 2, "CONTRACT_INVALID"),
+    ([], "CONTRACT_INVALID"),
+])
+def test_full_v12_stage_coverage(harness, stages, reason):
+    raw = {**SUCCESS, "image_stages": stages}
+    result = run_attempt(harness(complete_responses(json.dumps(raw)), mode="full_analysis"))
+    assert result.get("reason_code") == reason
+    if reason is None:
+        assert result == raw
 
 
 def test_complete_two_tool_loop_returns_valid_json_and_preserves_context(harness):

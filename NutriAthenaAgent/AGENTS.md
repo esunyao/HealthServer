@@ -12,6 +12,8 @@
 
 ## 快速事实
 
+双模式路由见 `meal/runner.py`；锁菜估残与阶段校验见 `meal/refinement.py`，候选双模式契约见 `meal/release_schema.py`。
+
 餐前整份、空估残回退与部分菜品估残见 `meal/runner.py` 和 `tests/meal/test_portion_estimation.py`，新候选输出契约见 [Release 指南](doc/release.md)。
 
 | 项 | 值 |

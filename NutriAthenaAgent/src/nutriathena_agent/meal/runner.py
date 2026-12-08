@@ -31,7 +31,8 @@ from ..observability import (
 from .agent import REQUIRED_CONTEXT_TOOLS, build_meal_agent
 from .contract import MealAnalysis, NeedsReview, parse_meal_result, result_dict
 from .input import build_meal_user_message, extract_final_text
-from .prompt import build_system_prompt
+from .prompt import REFINEMENT_PROMPT, STAGES_PROMPT, build_system_prompt
+from .refinement import RefinementResult, check_images, refine
 
 _RECURSION_LIMIT = 12
 
@@ -126,6 +127,8 @@ class LangChainMealRunner:
                     settings, mcp
                 )
                 if isinstance(images_or_review, NeedsReview):
+                    if (mcp.capture_payload or {}).get("analysis_mode") == "portion_refinement":
+                        raise ValueError("Refinement images unavailable")
                     status, reason_code = "needs_review", images_or_review.reason_code
                     error_type = image_error_type
                     return result_dict(images_or_review)
@@ -141,7 +144,12 @@ class LangChainMealRunner:
                 )
 
                 stage = "prompt"
-                system_prompt = build_system_prompt()
+                if capture_context.analysis_mode == "portion_refinement":
+                    system_prompt = REFINEMENT_PROMPT
+                else:
+                    system_prompt = build_system_prompt()
+                    if capture_context.image_urls[0].image_id is not None:
+                        system_prompt += STAGES_PROMPT
 
                 stage = "model"
                 model = (self._model_builder or build_meal_model)(settings)
@@ -162,7 +170,7 @@ class LangChainMealRunner:
 
                 stage = "contract"
                 parsed, contract_error_type = self._verify_and_parse(
-                    mcp, response, tracer
+                    mcp, response, tracer, capture_context
                 )
                 if contract_error_type is not None:
                     error_type = contract_error_type
@@ -170,7 +178,7 @@ class LangChainMealRunner:
                     status, reason_code = "needs_review", parsed.reason_code
                 else:
                     status = "analysis"
-                result = result_dict(parsed)
+                result = parsed.model_dump(mode="json", exclude_none=True)
                 if tracer.full:
                     tracer.content(
                         "meal.result",
@@ -314,8 +322,8 @@ class LangChainMealRunner:
 
     @staticmethod
     def _verify_and_parse(
-        mcp: Any, response: dict[str, Any], tracer: DebugTracer
-    ) -> tuple[MealAnalysis | NeedsReview, str | None]:
+        mcp: Any, response: dict[str, Any], tracer: DebugTracer, context: CaptureContext
+    ) -> tuple[MealAnalysis | NeedsReview | RefinementResult, str | None]:
         missing_tools = sorted(REQUIRED_CONTEXT_TOOLS - mcp.presented)
         if missing_tools:
             log_event("meal.tools.missing", level="ERROR", missing=missing_tools)
@@ -326,8 +334,20 @@ class LangChainMealRunner:
         final_text = extract_final_text(response)
         if tracer.full:
             tracer.content("meal.model_output", final_text)
+        if context.analysis_mode == "portion_refinement":
+            return refine(final_text, context), None
         try:
-            return normalize_portions(parse_meal_result(final_text)), None
+            result = parse_meal_result(final_text)
+            if isinstance(result, MealAnalysis):
+                if context.image_urls[0].image_id is not None or result.image_stages is not None:
+                    check_images(result.image_stages or [], context)
+                    stages = {i.stage for i in result.image_stages}
+                    if "before_meal" not in stages:
+                        return NeedsReview(status="needs_review", reason_code="MISSING_BEFORE_MEAL_IMAGE",
+                                           message="缺少可确认的餐前照片。"), None
+                    if result.portion_basis == "before_after" and "after_meal" not in stages:
+                        raise ValueError("Missing after-meal evidence")
+            return normalize_portions(result), None
         except (ValidationError, ValueError, json.JSONDecodeError) as exception:
             error_type = type(exception).__name__
             validation_errors = (

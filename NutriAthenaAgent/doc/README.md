@@ -96,3 +96,6 @@ uv run pytest -q -m integration
 - [Release 登记指南](release.md) · [Navicat 登记教程](navicat-release.md)：在 HealthMind 数据库登记与提升 Agent release。
 - [模块 README](../README.md)：本地安装、CLI 命令、Docker 部署与运维速查。
 - [模块 AGENTS.md](../AGENTS.md) · [根 AGENTS.md](../../AGENTS.md)：AI 导航与仓库规范。
+## 双模式餐食输出
+
+旧捕获上下文默认全量分析。v1.2 提供按附图顺序的图片 ID 与锁定菜品；估残只返回图片阶段、剩余量、比例及置信度，不改整份营养。无餐后图是有效的空更新。候选工具绑定与契约生成见 [Release 指南](release.md)。

@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from langchain_core.messages import ToolMessage
 from mcp.types import CallToolResult
-from pydantic import AnyUrl, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AnyUrl, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ...observability.redaction import (
     URL_PATTERN,
@@ -58,6 +58,16 @@ class ConfirmedCaptureImage(BaseModel):
     captured_at: datetime | None = None
     url: AnyUrl
     expires_in_seconds: int = Field(ge=1)
+    image_id: int | None = Field(None, strict=True, ge=1)
+    upload_round: int | None = Field(None, strict=True, ge=1)
+    ai_detected_stage: Literal["before_meal", "after_meal", "unclear"] | None = None
+
+
+class ExistingItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    item_id: int = Field(strict=True, ge=1)
+    display_name: str = Field(min_length=1, max_length=150)
+    serving_weight_g: float = Field(strict=True, gt=0, allow_inf_nan=False)
 
 
 class CaptureContext(BaseModel):
@@ -71,7 +81,26 @@ class CaptureContext(BaseModel):
     consumed_at: datetime
     timezone: str
     notes: str | None = Field(default=None, max_length=1000)
-    image_urls: list[ConfirmedCaptureImage] = Field(min_length=1)
+    image_urls: list[ConfirmedCaptureImage] = Field(min_length=1, max_length=10)
+    analysis_mode: Literal["full_analysis", "portion_refinement"] = "full_analysis"
+    existing_items: list[ExistingItem] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_version(self) -> CaptureContext:
+        metadata = {"image_id", "upload_round", "ai_detected_stage"}
+        if not ({"analysis_mode", "existing_items"} & self.model_fields_set
+                or any(metadata & i.model_fields_set for i in self.image_urls)):
+            return self
+        if not {"analysis_mode", "existing_items"} <= self.model_fields_set or any(
+            not metadata <= i.model_fields_set or i.image_id is None or i.upload_round is None
+            for i in self.image_urls
+        ):
+            raise ValueError("Incomplete capture context v1.2")
+        if ((self.analysis_mode == "portion_refinement") != bool(self.existing_items)
+                or len({i.item_id for i in self.existing_items}) != len(self.existing_items)
+                or len({i.image_id for i in self.image_urls}) != len(self.image_urls)):
+            raise ValueError("Invalid capture context identifiers or mode")
+        return self
 
 
 @dataclass(frozen=True)
@@ -188,6 +217,11 @@ def decode_context_payload(result: Any, *, capture: bool) -> DecodedContext:
     safe_payload = sanitize_context_payload(payload)
     if capture:
         safe_payload["confirmed_image_count"] = image_count
+        if capture_context.image_urls[0].image_id is not None:
+            safe_payload["images_in_message_order"] = [
+                image.model_dump(include={"image_id", "upload_round", "ai_detected_stage"})
+                for image in capture_context.image_urls
+            ]
     serialized = json.dumps(safe_payload, ensure_ascii=False, separators=(",", ":"))
     if len(serialized) > MAX_CONTEXT_CHARS:
         raise McpSetupError(
