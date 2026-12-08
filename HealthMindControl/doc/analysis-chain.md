@@ -1,23 +1,81 @@
 # 餐食 AI 分析推送链路
 
-## 自托管 Agent 餐食分析
+本文说明餐食拍照分析从客户端提交到营养回写的完整跨服务链路。**当前生产架构已切换为自托管 `NutriAthenaAgent` 双模式链路**（支持整餐分析与餐后估残）；下半部分保留历史 Dify 链路说明，仅供核对旧记录与使用尚未适配新 Agent 的 `HealthMindControl` 实验台时参考。
 
-首次提交或在失败的原餐补传并确认照片后，NutriMemo 调度 `full_analysis`。已完成餐食补图后调度 `portion_refinement`，进度写入独立的 `portion_refinement_status`。上传批次表示先后顺序，图片的餐前、餐后或不明确阶段由分析结果给出。补图接口、数量上限与可重算条件见 [NutriMemo OpenAPI](../../NutriMemo/openapi.yaml)。
+---
 
-| 核对位置 | 全量分析 | 餐后估残 |
+## 一、当前自托管 Agent 双模式链路（生产方向）
+
+系统将餐食 AI 分析拆为两条互不干扰的路径：**整餐分析（`full_analysis`）**负责看餐前照建立“一整道菜的基准营养”，**餐后估残（`portion_refinement`）**负责看餐后照优化“用户吃了多少比例”，绝不改动原餐菜品与整份基准。
+
+### 1. 一图看懂两条路径的流转
+
+```mermaid
+sequenceDiagram
+    actor U as 客户端 / 用户
+    participant N as NutriMemo
+    participant K as Kafka
+    participant H as HealthMind
+    participant A as NutriAthenaAgent
+    participant O as Orion (经 MCP)
+
+    U->>N: 首次提交 或 原餐补图后调用 reanalyze
+    N->>N: 按餐食状态定模式：失败/待复核 → full_analysis；已完成 → portion_refinement
+    N->>K: 通过 outbox 发布 nutrition.capture.ready.v1 (含 analysis_mode)
+    K->>H: 消费事件，固定当前 production Release 与模式
+    H->>A: POST /threads + POST /threads/{attempt_id}/runs (仅传 task/attempt/trace 三 ID)
+    A->>H: 通过 HealthMind MCP 拉取 nutrimemo.capture_context.get (v1.2)
+    H->>N: 内部查询已确认图片、批次与锁定菜品 (existing_items)
+    opt full_analysis 需个体上下文
+        A->>O: 经 MCP 拉取 orion.nutrition_context.get
+    end
+    A->>A: 视觉模型分析 + Python 确定性校验（识别图片阶段、计算估残比例）
+    H->>A: GET /runs/{run_id}/wait 取回结构化裸 JSON
+    H->>H: 双契约校验（Release output_schema + 目标事件 Schema）
+    alt 全量分析成功
+        H->>K: nutrition.analysis.completed.v1 (含整份基准与可选 image_stages)
+        K->>N: 回写整份营养、个人摄入、照片阶段与汇总
+    else 餐后估残成功
+        H->>K: nutrition.portion_refinement.completed.v1 (仅含照片阶段与逐菜比例建议)
+        K->>N: 单人未手调自动应用；多人或手调菜仅存建议；保留原整份基准
+    else 缺餐前照 / 失败 / 全量待复核
+        H->>K: nutrition.analysis.failed.v1 (含 analysis_mode) 或 review_required.v1
+        K->>N: 全量失败更新主状态；估残失败仅结束独立估残状态，原报告保持可读
+    end
+```
+
+### 2. 全量分析 vs 餐后估残速查表
+
+| 核对维度 | 全量分析（`full_analysis`） | 餐后估残（`portion_refinement`） |
 |---|---|---|
-| HealthMind 接收 `nutrition.capture.ready.v1` | 缺省模式为 `full_analysis` | 检查固定 Release 的采集工具 v1.2 快照 |
-| NutriAthenaAgent 通过 MCP 读取上下文 | 根据餐前照建立整份基准，缺餐前照报告 `MISSING_BEFORE_MEAL_IMAGE` | 对已有菜品 ID 和整份克重估残，返回图片阶段与逐菜建议 |
-| HealthMind 发布成功事件 | `nutrition.analysis.completed.v1` | `nutrition.portion_refinement.completed.v1` |
-| NutriMemo 回写 | 保存主分析报告、菜品、摄入及营养汇总 | 单人未手调菜可自动应用。多人餐或已手调菜保留个人比例，等待显式采纳 |
+| **何时触发** | 新餐首次提交；或失败/待复核的原餐补传新图并调用 `reanalyze` | 已完成（`completed`）且存在正重量菜品的原餐补传新图并调用 `reanalyze` |
+| **餐食状态字段** | 写入主状态 `analysis_status`（`queued → analysing → completed / failed / needs_review`） | 写入独立字段 `portion_refinement_status` 与 `portion_refinement_message`，**绝不降级主状态 `completed`** |
+| **HealthMind 工具门禁** | 兼容旧 v1.0 / v1.1 与新 v1.2；未传模式时默认按全量处理 | 强制校验固定 Release 已绑定 **`nutrimemo.capture_context.get` v1.2** 快照，否则直接发带模式的失败事件 |
+| **Agent 职责边界** | 从餐前照估算每道菜**整份克重与整份营养**；缺餐前照时强制拒收 `MISSING_BEFORE_MEAL_IMAGE` | 锁定已有 `item_id` 与整份克重，只识别每张图的阶段（`before_meal` / `after_meal` / `unclear`）并估算剩余克重 |
+| **成功结果事件** | `nutrition.analysis.completed.v1` | 独立通道 `nutrition.portion_refinement.completed.v1`（物理 topic `nutrition-portion-refinement-completed`） |
+| **NutriMemo 回写策略** | 写入主分析报告、整份基准、初始实吃比例、照片阶段与当日汇总 | **单人未手调菜**自动更新比例与汇总并将 `before_only` 升为 `before_after`；**多人餐或手调菜**保留原值仅存建议；未检出餐后照（`no_after_meal_image_detected=true`）优雅结束且保留原数据 |
+| **异常与复核归口** | 缺餐前照发永久失败（不可同图重试，需补餐前照）；其余不确定结果走 `review_required` | 估残期间任何技术失败或复核请求均统一发 `nutrition.analysis.failed.v1`（`analysis_mode=portion_refinement`），不触发主餐食复核 |
 
-估残遇到技术失败时，失败事件携带 `analysis_mode=portion_refinement`。未检出餐后照时，Agent 返回 `no_after_meal_image_detected`。两种情况都可从原餐查看延伸提示、原报告与摄入。核查时先用 `meal_id` 和 `capture_session_id` 找到原餐，再按当前请求的 `task_id`、`attempt_id` 对照 MCP 调用、结果事件和 NutriMemo 回写。字段以[事件契约](../../integration-contracts/doc/README.md)、[回写说明](../../NutriMemo/doc/README.md)及[运行端 HTTP 契约](../../HealthMind/doc/agent-runtime.md)为准。
+### 3. 自托管 Agent 链路排障顺序
 
-部署人员先验证 NutriMemo V5、HealthMind V8 及 v1.2 工具定义，再按实际制品生成摘要、登记 candidate、核对其工具绑定和在途任务。登记与晋升步骤见 [Release 手册](../../NutriAthenaAgent/doc/release.md)。
+排查时先用 `meal_id` 与 `capture_session_id` 定位原餐与补图批次，再用当次请求的 `task_id` / `attempt_id` 按链路逐跳核对：
 
-## 历史 Dify 链路与实验台
+1. **客户端提交后状态未推进**：查 NutriMemo `nutri.integration_outbox` 是否生成记录与发布状态（区分全量与估残事件）。
+2. **outbox 已发但 HealthMind 无任务**：查 Kafka topic `nutrition-capture-ready` 与 HealthMind 消费组 lag，或确认消息是否因契约非法进入 DLT。
+3. **估残任务立刻失败且未调用 Agent**：优先检查目标任务固定的 `production` Release 是否绑定了 **`nutrimemo.capture_context.get` v1.2** 工具快照，以及输出契约是否包含双分支 `oneOf`。
+4. **HealthMind 任务卡在 `queued` 或 `running`**：核对 `agent_deployment_key` 路由映射、Agent `/healthz` 连通性、以及 Agent `release_id` / `assistant_id` / `artifact_sha256` 是否与登记的 Release 完全一致。
+5. **Agent 执行失败或退回 `MISSING_BEFORE_MEAL_IMAGE`**：查 `nutriathena_agent.agent_runs` 终态错误码及 MCP `ai_tool_invocations` 审计，确认图片白名单下载与视觉模型返回是否正常。
+6. **HealthMind 已发结果但 NutriMemo 未更新**：核对全量消费组与独立估残消费组 `nutrition-portion-refinement-completed` 位点、`nutri.integration_inbox` 状态，以及是否命中“人工修正保护”或“多人餐/手调仅给建议”规则。
 
-以下时序、状态表及排障步骤描述旧 Dify 工作流，供核对历史记录及使用 HealthMindControl 实验台时参考。
+> [!TIP]
+> **上线部署前必看**：部署前须依次确认 NutriMemo V5、HealthMind V8 及 `v1.2` 工具定义已到位，再按 [Release 手册](../../NutriAthenaAgent/doc/release.md)（或 [Navicat 手动登记教程](../../NutriAthenaAgent/doc/navicat-release.md)）计算制品摘要、人工登记 `candidate` 并晋升 `production`。接口契约详见 [NutriMemo OpenAPI](../../NutriMemo/openapi.yaml)、[事件契约](../../integration-contracts/doc/README.md) 与 [运行端 HTTP 契约](../../HealthMind/doc/agent-runtime.md)。
+
+---
+
+## 二、历史 Dify 链路与实验台（仅供旧记录与 HMC 调试参考）
+
+> [!NOTE]
+> 以下时序、持久化状态表与故障排查步骤描述的是**历史 Dify 工作流**。当前 `HealthMindControl`（HMC）的模型版本管理与部分调试功能尚未适配自托管 Agent release，仅供核对历史 Dify 记录或使用 HMC 实验台单步调试时参考。
 
 ```mermaid
 sequenceDiagram
@@ -54,7 +112,7 @@ sequenceDiagram
     N->>NDB: inbox；锁 meal；替换 AI 营养结果；更新 meal/session；inbox=processed
 ```
 
-## 各阶段持久化变化
+### 各阶段持久化变化（历史 Dify 基线）
 
 | 阶段 | PostgreSQL 变化 | Kafka 变化 | 可观察的正常状态 |
 |---|---|---|---|
@@ -68,7 +126,7 @@ sequenceDiagram
 | HM 发布结果 | HM outbox `pending → publishing → published` | completed 或 failed topic offset 增加 | delivery report 可定位 partition/offset |
 | Nutri 回写 | 新增 Nutri inbox；锁定 meal 后写 items/nutrients/summary，meal/session `completed` 或 `failed` | Nutri 消费组 offset 前进 | inbox `processed`，客户端列表不再“等待 AI” |
 
-## 使用链路实验台
+### 使用链路实验台（HMC）
 
 实验台不是“一键跑完”。先创建 debug run，填入已知的 `user_id`、`meal_id`、`capture_session_id`、`event_id`、`task_id` 或 `trace_id`；之后每个边界分别点击预览和执行。
 
@@ -82,7 +140,7 @@ sequenceDiagram
 
 所有阶段写入 `requester_service=HealthMindControl`（创建调试任务时）或 `x-hmc-debug-run`（直接 Kafka）作为来源标记。普通修复操作仍保留历史记录，不覆盖成功结果。
 
-## 故障定位顺序
+### 历史 Dify 故障定位顺序
 
 先查数据库中最后一个已经发生的状态，再查下一个边界：
 
@@ -95,11 +153,13 @@ sequenceDiagram
 7. HM outbox `published` 但 Nutri inbox 没有：查结果 topic 与 Nutri group lag。
 8. Nutri inbox `processed` 但餐食仍 analysing：查人工修订保护、meal/capture 状态一致性和回写事务日志。
 
+---
+
 ## 相关文档
 
 - [../AGENTS.md](../AGENTS.md) — 本模块（HealthMindControl）导航：页面、API、调试能力与安全边界。
 - [../doc/README.md](./README.md) — 本模块公开文档入口。
-- 链路两端：[../../NutriMemo/AGENTS.md](../../NutriMemo/AGENTS.md)（发布方/回写方）、[../../HealthMind/AGENTS.md](../../HealthMind/AGENTS.md)（消费方/执行方）。
+- 链路两端：[../../NutriMemo/doc/README.md](../../NutriMemo/doc/README.md)（发布方/回写方）、[../../HealthMind/doc/README.md](../../HealthMind/doc/README.md)（编排方）、[../../NutriAthenaAgent/doc/README.md](../../NutriAthenaAgent/doc/README.md)（执行方）。
 - [../../Orion/AGENTS.md](../../Orion/AGENTS.md) — MCP 取数的另一来源（最小营养健康上下文）。
-- [../../integration-contracts/AGENTS.md](../../integration-contracts/AGENTS.md) — 本链路事件的字段契约（含物理 topic 与 event_type 的区别）。
+- [../../integration-contracts/doc/README.md](../../integration-contracts/doc/README.md) — 跨服务事件契约（含物理 topic 与逻辑 `event_type` 区别）。
 - [../../AGENTS.md](../../AGENTS.md) — 仓库规范、阅读导航与项目背景。

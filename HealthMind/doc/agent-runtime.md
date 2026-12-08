@@ -39,7 +39,7 @@ capture context 的 `notes` 是用户输入数据，会传入 Agent，但不得�
 
 ## 版本登记与切换
 
-Flyway V4 是破坏性切换，会清空 HealthMind 旧运行记录；V5 增加提交对账状态；V6 仅追加完整性约束、lease fencing、调用重放审计和 release 工具 schema 快照；V7 为 capture-context MCP response schema 增加可空 `notes`。升级前停止 HealthMind 并备份 `healthmind` schema。若有多个活动 attempt、成功结果缺失 run provenance 或 production 工具定义晚于 release，迁移会报出 ID 并中止，不会清空/挑选/静默升级历史数据。旧的已消费事件不会自动重放。
+Flyway V4 是破坏性切换，会清空 HealthMind 旧运行记录；V5 增加提交对账状态；V6 仅追加完整性约束、lease fencing、调用重放审计和 release 工具 schema 快照；V7 为 capture-context MCP response schema 增加可空 `notes`（v1.1）；V8 将活动采集工具响应契约升级至 v1.2（图片 ID、上传批次、可空阶段及按模式约束的 `existing_items`），不改写既有 Release 已固化的工具快照。升级前停止 HealthMind 并备份 `healthmind` schema。若有多个活动 attempt、成功结果缺失 run provenance 或 production 工具定义晚于 release，迁移会报出 ID 并中止，不会清空/挑选/静默升级历史数据。旧的已消费事件不会自动重放。
 
 使用 `db/manual/register_agent_release.sql` 以 `psql -v` 提供 `release_id`、`release_version`、`deployment_key`、`assistant_id`、实际制品的 `artifact_sha256`、`input_schema_version`、`input_schema`、`input_schema_sha256`、`output_schema_version`、`output_schema`、`output_schema_sha256`、`timeout_seconds`、`max_attempts`、`actor_id`、`reason` 和 `trace_id`。Schema 哈希按 HealthMind `CanonicalJson` 的排序 JSON 计算。脚本登记 candidate 并绑定两项 MCP 工具；经部署与契约验证后，使用 `promote_workflow_release.sql` 提升为 production。提升后 release 身份、契约和工具绑定均不可修改。生产 release 固定在任务创建时，重试不切换版本。新的部署必须使用新的 deployment key；从配置或 Nacos 提供该 key 到运行端 URL 的映射，随后重启 HealthMind 使客户端映射生效。
 

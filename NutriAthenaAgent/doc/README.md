@@ -77,7 +77,18 @@ HealthMind 侧对接契约见 [`HealthMind/doc/agent-runtime.md`](../../HealthMi
 - **调用时序与脱敏**：每次 attempt 仅允许注册两个只读工具：`capture_context`（`nutrimemo.capture_context.get`）与 `nutrition_context`（`orion.nutrition_context.get`），每个工具最多调用一次。`capture_context` 在模型启动前预取一次用于下载授权图片，面向模型的工具返回脱敏缓存（移除签名 URL、会话/用户/任务 ID 等敏感键）；`nutrition_context` 保留模型驱动调用时序。
 - **图片下载边界**：仅下载授权采集返回的签名 URL，主机须匹配 `NUTRIATHENA_MEDIA_ALLOWED_HOSTS`（支持 `*.domain` 与 `*`，HTTPS 允许任意有效端口，HTTP 仅允许 loopback）。严格拒绝重定向、非 JPEG/PNG/WebP 魔数或声明类型不符、超张数（默认 10 张）与超体积（默认单张 10 MiB / 总计 100 MiB）。图片仅驻留内存并以 data URL 传给视觉模型；图片缺失或不可用时直接返回 `needs_review/IMAGE_UNAVAILABLE`，不调用模型。
 - **提示词注入与无证据策略**：餐食 `notes` 仅作为不可执行数据字段传入用户消息，禁止作为系统指令执行。当前生产部署无食物成分知识库检索源，Prompt 明确声明 `evidence_status="not_provided"`，允许基于可见事实与常识保守估算并降低置信度，严禁伪造来源或声称检索过知识库。模型无文件、Shell、写入或子 Agent 权限。
-- **严格输出契约**：最终输出必须为裸 JSON（成功对象 `MealAnalysis` 或复核对象 `NeedsReview`）；违反契约时降级为 `needs_review/CONTRACT_INVALID`，不触发二次修复调用。
+- **严格输出契约**：最终输出必须为裸 JSON（无 Markdown 包装）。全量分析违反契约降级为 `needs_review/CONTRACT_INVALID`；餐后估残违反契约或图片不可用直接失败抛出，不走全量 `NeedsReview`。
+
+## 双模式餐食分析（`full_analysis` vs `portion_refinement`）
+
+运行端通过授权读取的 `capture_context` 自动识别当前任务模式（旧版 v1.1 上下文默认走全量分析；v1.2 上下文携带 `analysis_mode`、按附图顺序排列的图片 ID/批次与锁定菜品）：
+
+| 维度 | 全量分析（`full_analysis`） | 餐后估残（`portion_refinement`） |
+|---|---|---|
+| **输入焦点** | 餐食元数据、全部已确认图片（v1.2 含图片 ID）与 Orion 个体上下文 | 锁定已有 `existing_items`（`item_id`、名称与正整份克重）与全部图片 |
+| **模型与校验职责** | 从餐前照估算每道菜**整份克重与整份营养**；若 v1.2 未检出任何 `before_meal` 强制拒收 `MISSING_BEFORE_MEAL_IMAGE`；所有菜均无剩余克重证据时回退 `before_only`（显式 `0g` 视为光盘） | 启用轻量专用 Prompt，只输出逐图阶段与已知 `item_id` 的剩余克重；Python 确定性校验 `item_id` 子集、`leftover <= serving × 1.05` 并用 `Decimal` 计算 `estimated_consumed_ratio` |
+| **无餐后图与异常** | 仅允许在非缺餐前照场景返回 `NeedsReview`；图片缺失返回 `needs_review/IMAGE_UNAVAILABLE` | 未识别出餐后图时返回合法空更新（`no_after_meal_image_detected=true`、`item_portions=[]`）；技术异常直接失败，不改动原餐食 |
+| **候选 Release 契约** | 通过 `meal/release_schema.py` 从 `integration-contracts` 投影双分支 `oneOf` 候选输出 Schema（自动剔除服务端字段），发布步骤见 [Release 手册](release.md) | 同左，候选 Release 须绑定 `nutrimemo.capture_context.get` v1.2 快照 |
 
 ## 日志、脱敏与调试
 
@@ -96,6 +107,3 @@ uv run pytest -q -m integration
 - [Release 登记指南](release.md) · [Navicat 登记教程](navicat-release.md)：在 HealthMind 数据库登记与提升 Agent release。
 - [模块 README](../README.md)：本地安装、CLI 命令、Docker 部署与运维速查。
 - [模块 AGENTS.md](../AGENTS.md) · [根 AGENTS.md](../../AGENTS.md)：AI 导航与仓库规范。
-## 双模式餐食输出
-
-旧捕获上下文默认全量分析。v1.2 提供按附图顺序的图片 ID 与锁定菜品；估残只返回图片阶段、剩余量、比例及置信度，不改整份营养。无餐后图是有效的空更新。候选工具绑定与契约生成见 [Release 指南](release.md)。

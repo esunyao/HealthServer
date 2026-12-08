@@ -42,7 +42,7 @@ flowchart TD
 | `execution` | `service.py` (`RunService`)、`worker.py` (`DurableWorker`、`_LeaseHeartbeat`)、`ports.py`、`types.py` | 线程/Run 幂等协调、规范化 JSON 哈希、持久化 Worker 轮询/心跳/超时/取消与 Fencing 写入 |
 | `storage` | `pool.py` (`DatabasePool`)、`repository.py` (`PostgresRunRepository`)、`migrations.py` | 基于组合的 psycopg 连接池管理、线程/Run/租约/留存 SQL 持久化、`CHAR(64)` 边界规整、校验和迁移 |
 | `integrations` | `auth.py`、`media.py`、`model.py`、`mcp/` (`HealthMindMcpSession`、`AttemptContextToolset`) | JWKS 验签、共享 OAuth `client_credentials` 换票、白名单流式图片下载、视觉模型装配、MCP 会话与单次工具守卫 |
-| `meal` | `runner.py` (`LangChainMealRunner`)、`agent.py`、`prompt.py`、`input.py`、`contract.py` | 餐食分析全流程编排、LangChain `create_agent()` 双工具构造、技能 Prompt 缓存组装、不可执行数据封装、严格输出契约校验 |
+| `meal` | `runner.py` (`LangChainMealRunner`)、`agent.py`、`prompt.py`、`input.py`、`contract.py`、`refinement.py`、`release_schema.py` | 双模式餐食分析编排（整餐分析与锁定菜品估残）、LangChain `create_agent()` 构造、技能 Prompt 组装、确定性估残计算与候选 `oneOf` 契约投影 |
 | `config` | `models.py`、`loader.py` | 不可变配置值对象与纯函数多源配置解析 |
 | `observability` | `logging.py` (`LoggingManager`)、`formatting.py`、`redaction.py`、`exceptions.py`、`tracer.py`、`callback.py` | 线程安全 Loguru sink 管理、文本/JSON 渲染、敏感字段脱敏、异常链摘要、LangChain 异步回调追踪 |
 | `examples` | `basic_graph.py`、`simple_agent.py` | 保留的离线 LangGraph 与最小 LangChain Agent 教学示例 |
@@ -86,16 +86,27 @@ sequenceDiagram
     R->>MCP: OAuth 换票 + Streamable HTTP 连接 + list_tools
     R->>MCP: 预取 capture_context (_meta.tool_call_id = UUIDv5)
     R->>R: 按主机白名单与体积/魔数上限内存下载图片
-    alt 图片缺失或下载/校验失败
-        R-->>W: NeedsReview(IMAGE_UNAVAILABLE)
-    else 图片就绪
-        R->>LLM: LangChain create_agent (仅注册 capture_context / nutrition_context)
-        LLM->>R: 调用 capture_context → 返回脱敏缓存 JSON
-        LLM->>MCP: 调用 nutrition_context (_meta.tool_call_id = UUIDv5)
-        MCP-->>LLM: 返回脱敏营养上下文 JSON
-        LLM-->>R: 返回最终 JSON 文本
-        R->>R: 核验双工具均已呈现 + 校验严格契约 (非法则降级 CONTRACT_INVALID)
-        R-->>W: MealAnalysis 或 NeedsReview dict
+    alt 餐后估残模式 (portion_refinement)
+        alt 图片缺失或下载失败
+            R-->>W: 抛出异常终止（不走全量 NeedsReview）
+        else 图片就绪
+            R->>LLM: 轻量估残 Prompt + 按序图片与锁定 existing_items
+            LLM-->>R: 返回图片阶段与逐菜剩余克重 JSON
+            R->>R: Python 确定性校验子集、1.05x 上限与 Decimal 比例计算
+            R-->>W: PortionRefinement 输出（无餐后图为空更新）
+        end
+    else 全量分析模式 (full_analysis)
+        alt 图片缺失或下载/校验失败
+            R-->>W: NeedsReview(IMAGE_UNAVAILABLE)
+        else 图片就绪
+            R->>LLM: LangChain create_agent (仅注册 capture_context / nutrition_context)
+            LLM->>R: 调用 capture_context → 返回脱敏缓存 JSON
+            LLM->>MCP: 调用 nutrition_context (_meta.tool_call_id = UUIDv5)
+            MCP-->>LLM: 返回脱敏营养上下文 JSON
+            LLM-->>R: 返回最终 JSON 文本
+            R->>R: 核验双工具与契约（缺餐前照拒收 MISSING_BEFORE_MEAL_IMAGE；非法降级 CONTRACT_INVALID）
+            R-->>W: MealAnalysis 或 NeedsReview dict
+        end
     end
     W->>DB: 二次契约校验 + 计算 canonical_sha256 + Fencing 写入 success
     HM->>API: GET /runs/{run_id} → GET /runs/{run_id}/wait
