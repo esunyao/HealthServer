@@ -1,0 +1,10 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Gateway" type="SpringBootApplicationConfigurationType" factoryName="Spring Boot" folderName="Services">
+    <module name="HealthServer.gateway.main" />
+    <option name="SPRING_BOOT_MAIN_CLASS" value="cn.esuny.gateway.GatewayApplication" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$/gateway" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

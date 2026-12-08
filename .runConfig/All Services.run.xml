@@ -1,0 +1,10 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="All Services" type="CompoundRunConfigurationType" folderName="Services">
+    <toRun name="Gateway" type="SpringBootApplicationConfigurationType" />
+    <toRun name="Orion" type="SpringBootApplicationConfigurationType" />
+    <toRun name="NutriMemo" type="SpringBootApplicationConfigurationType" />
+    <toRun name="HealthMind" type="SpringBootApplicationConfigurationType" />
+    <toRun name="NutriAthenaAgent Serve" type="ShConfigurationType" />
+    <method v="2" />
+  </configuration>
+</component>

@@ -1,0 +1,10 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Orion" type="SpringBootApplicationConfigurationType" factoryName="Spring Boot" folderName="Services">
+    <module name="HealthServer.orion.main" />
+    <option name="SPRING_BOOT_MAIN_CLASS" value="cn.esuny.orion.OrionApplication" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$/Orion" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

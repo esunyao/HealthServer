@@ -1,0 +1,10 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="NutriMemo" type="SpringBootApplicationConfigurationType" factoryName="Spring Boot" folderName="Services">
+    <module name="HealthServer.nutrimemo.main" />
+    <option name="SPRING_BOOT_MAIN_CLASS" value="cn.esuny.nutrimemo.NutriMemoApplication" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$/NutriMemo" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

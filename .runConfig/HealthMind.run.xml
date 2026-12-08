@@ -1,0 +1,10 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="HealthMind" type="SpringBootApplicationConfigurationType" factoryName="Spring Boot" folderName="Services">
+    <module name="HealthServer.healthmind.main" />
+    <option name="SPRING_BOOT_MAIN_CLASS" value="cn.esuny.healthmind.HealthMindApplication" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$/HealthMind" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>
