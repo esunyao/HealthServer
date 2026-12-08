@@ -84,6 +84,7 @@ retry；缺少餐前照时不能重试同一组图片，需在原餐次补充并
 延伸成功单独消费 `nutrition-portion-refinement-completed`；延伸失败沿用失败事件并携带
 `analysis_mode=portion_refinement`。结果须匹配当前请求、餐次及图片/菜品归属。服务端从整份克重
 和剩余克重重算建议，仅对未手调的一人餐自动更新实际摄入和汇总；多人餐或手调菜只更新建议。
+本轮实际应用了估残比例时，整餐分量依据从 `before_only` 更新为 `before_after`；仅给建议时不变，`manual` 始终保留。
 没有餐后照或本轮失败时保留原报告、整份基准和实际摄入，仅结束本轮延伸任务。
 
 capture-context 的 `notes` 只为新工具 Schema 返回。HealthMind 固定 release 发送

@@ -53,10 +53,25 @@ class PortionRefinementResultServiceTest {
         }
         verify(exactly = 1) { repo.writePortion(17, 101, "20".toBigDecimal(), "0.7500".toBigDecimal(), true) }
         verify(exactly = 2) { repo.writePortion(17, 101, "20".toBigDecimal(), "0.7500".toBigDecimal(), false) }
+        verify(exactly = 1) { repo.finishRefinement(17, "completed", "已更新 1 道菜的食用比例") }
+        verify(exactly = 2) { repo.finishRefinement(17, "completed", "已为 1 道菜提供食用比例建议，实际摄入未变") }
+        verify(exactly = 1) { repo.promoteBeforeOnlyBasis(17) }
         verify(exactly = 1) { nutrition.recalculateMeal(17) }
         verify(exactly = 1) { nutrition.recalculateDaily(subject, meal.localDate, any()) }
         verify(exactly = 0) { nutrition.replaceAiItems(any(), any(), any()) }
         verify(exactly = 0) { repo.saveReport(any()) }
+    }
+
+    @Test
+    fun `mixed refinement reports applied and suggested dishes separately`() {
+        val baseline = NutritionResultRepository.PortionBaseline("80".toBigDecimal(), "default_full")
+        every { repo.lockPortionBaselines(17) } returns mapOf(101L to baseline, 102L to baseline.copy(ratioSource = "user_adjusted"))
+        val event = refinement()
+        val portions = (event.path("payload") as ObjectNode).withArray("item_portions")
+        portions.add((portions[0] as ObjectNode).deepCopy().put("item_id", 102))
+        service.processRefinement(event.toString())
+        verify { repo.finishRefinement(17, "completed", "已更新 1 道菜的食用比例，另有 1 道菜仅提供建议") }
+        verify(exactly = 1) { repo.promoteBeforeOnlyBasis(17) }
     }
 
     @Test
@@ -107,6 +122,7 @@ class PortionRefinementResultServiceTest {
         (payload.withArray("image_stages")[0] as ObjectNode).put("stage", "unclear")
         service.processRefinement(event.toString())
         verify { repo.finishRefinement(17, "failed", any()) }
+        verify(exactly = 0) { repo.promoteBeforeOnlyBasis(any()) }
         verify { repo.updateStages(session, mapOf(12L to "unclear")) }
         verify(exactly = 0) { repo.writePortion(any(), any(), any(), any(), any()) }
         verify(exactly = 0) { repo.saveReport(any()) }

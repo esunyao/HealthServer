@@ -252,10 +252,17 @@ class NutritionAnalysisResultService(
         updates.forEach { resultRepository.writePortion(meal.mealId, it.id, it.leftover, it.ratio, it.apply) }
         val applied = updates.count { it.apply }
         if (applied > 0) {
+            resultRepository.promoteBeforeOnlyBasis(meal.mealId)
             nutriRepository.recalculateMeal(meal.mealId)
             nutriRepository.recalculateDaily(meal.userId, meal.localDate, ids.nextId())
         }
-        resultRepository.finishRefinement(meal.mealId, "completed", "已更新 ${applied} 道菜的食用比例，另有 ${updates.size - applied} 道菜仅提供建议")
+        val suggested = updates.size - applied
+        val message = when {
+            applied == 0 -> "已为 $suggested 道菜提供食用比例建议，实际摄入未变"
+            suggested == 0 -> "已更新 $applied 道菜的食用比例"
+            else -> "已更新 $applied 道菜的食用比例，另有 $suggested 道菜仅提供建议"
+        }
+        resultRepository.finishRefinement(meal.mealId, "completed", message)
     }
 
     private fun applyCompleted(

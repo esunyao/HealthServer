@@ -112,6 +112,10 @@ class NutritionResultRepository(private val jdbc: JdbcTemplate) {
         jdbc.update("UPDATE nutri.meal_item_nutrient_values SET amount=round(base_amount * ?,6) WHERE item_id=?", ratio, itemId)
     }
 
+    fun promoteBeforeOnlyBasis(mealId: Long) {
+        jdbc.update("UPDATE nutri.meal_records SET portion_basis='before_after' WHERE meal_id=? AND portion_basis='before_only'", mealId)
+    }
+
     fun finishRefinement(mealId: Long, status: String, message: String) {
         check(jdbc.update("""UPDATE nutri.meal_records SET portion_refinement_status=?,portion_refinement_message=?
             WHERE meal_id=? AND status='active' AND analysis_status='completed'
